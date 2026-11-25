@@ -172,6 +172,22 @@
    "reason": "Contact behaviour must be set by the impedance controller alone, with no extra safety layer: force/lateral-force/rotor/segment trips (flight.Safety) are removed from t05, so \"no abort\" now means \"no abort caused by a software error\".",
    "not_changed": "C2 (0.92 N +/- 15 %, median of the 0.5 s sim-time moving average over the last 10 s before the retreat goto) and C3 unchanged.",
    "superseded_not_edited": "timeline_nominal_s (incl. approach_note, windows) is no longer read: the approach is now identical to t04 (single goto to x = 1.55 in 2 s) so that both modes see the same condition; the scenario is a script parameter recorded in meta.json[\"scenario\"]. The block is left unchanged as written before the flight. C2 still refers to FREE1 and the retreat goto, now taken from meta.scenario."
+  },
+  {
+   "date": "2026-11-25",
+   "when": "BEFORE the t05 flight (the only t05 attempt stopped before takeoff, 0 samples; noc/results/05_impedance_baseline.md, 05_preflight_diagnosis.md)",
+   "decided_by": "user (group), 2026-11-25, option B",
+   "changed": [
+    "reference source of uavpos (documented here; experiment.chain left as written)"
+   ],
+   "old_values": {
+    "chain": "uavpos.reference <- maneuver/desired (connected after 06a start(), once maneuver.desired is valid); phynt.enable(wo=1, af=0) after 06a start() (06a start() enables both); uavatt.rotor_measure <- rotorcraft/rotor_measure"
+   },
+   "new_values": {
+    "chain": "maneuver (trajectory generator, t04 gotos) -> ManeuverHold (last position held while maneuver is idle) -> ConstantK (K = Kbar) -> reference shaping (identity: p_r = p_d) -> noc genomix publisher -> uavpos.reference; phynt.enable(wo=1, af=0), phynt not in the reference chain. noc/control/impedance_loop.py, noc/control/k_policy.py"
+   },
+   "reason": "maneuver.desired has a position only while a motion runs (t04: 26 % of the flight), so uavpos cannot read it directly. The same loop will carry the QP and NMPC K policies later; only K(t) differs.",
+   "not_changed": "C1, C2 (0.92 N +/- 15 %, median of the 0.5 s sim-time MA over the last 10 s before the retreat goto), C3, prediction."
   }
  ]
 }
