@@ -58,6 +58,10 @@ class FakeWorld:
         # t03 hooks (defaults keep the t01/t02 behaviour):
         self.des_valid_after_goto = False   # phynt.desired pos/att valid once a goto was sent
         self.ext_empty_until_goto = False   # phynt.external_wrench raises EMPTY_POSTER before the first goto
+        # t05 hooks (impedance mode)
+        self.man_des_valid_after_goto = False   # maneuver.desired pos valid once a goto was sent
+        self.phynt_enable_calls = []
+        self.uavpos_servo_running = True        # test hook: genom_state without the servo activity
 
     def tick(self):
         if not self.physics:          # once the uavpos law is simulated, time advances there only
@@ -172,7 +176,19 @@ def make_module(world=None, rotor_measure_ok=True):
         _write(kw)
         return {}
 
+    def man_desired():
+        if w.man_des_valid_after_goto and w.gotos:
+            x, y, z = w.gotos[-1][:3]
+            r = rb_state('desired', pos_none=False)
+            r['desired']['pos'] = {'x': float(x), 'y': float(y), 'z': float(z)}
+            r['desired']['att'] = {'qw': 1.0, 'qx': 0.0, 'qy': 0.0, 'qz': 0.0}
+            return r
+        return rb_state('desired')
+
     def get_reference():
+        conn = [c['remote'] for c in w.uavpos_connections if c.get('local') == 'reference']
+        if w.ref is None and conn and conn[-1] == 'maneuver/desired':
+            return {'reference': man_desired()['desired']}
         r = w.ref
         pos = None if r is None else dict(zip('xyz', r[0].tolist()))
         return {'reference': {'ts': _ts(w.t), 'intrinsic': 0, 'pos': pos, 'att': None, 'vel': None,
@@ -188,7 +204,8 @@ def make_module(world=None, rotor_measure_ok=True):
         get_wo_parameters=lambda: {'wo': {'bias': [0] * 6}},
         get_body_parameters=lambda: {'body': {'mass': 2.72}},
         log_info=lambda: {'miss': 0, 'total': 0},
-        set_wo_zero=lambda duration=2.0: None)
+        set_wo_zero=lambda duration=2.0: None,
+        enable=lambda enable: w.phynt_enable_calls.append(copy.deepcopy(enable)) or {})
     rc_attrs = dict(
         connect_port=lambda d: {})
     if rotor_measure_ok:
@@ -200,17 +217,19 @@ def make_module(world=None, rotor_measure_ok=True):
         world=w, connections=connections,
         pom=types.SimpleNamespace(frame=frame),
         phynt=phynt,
-        maneuver=types.SimpleNamespace(desired=lambda: rb_state('desired'), goto=goto),
+        maneuver=types.SimpleNamespace(desired=man_desired, goto=goto),
         uavatt=types.SimpleNamespace(
             wrench_measure=lambda: wrench('wrench_measure', True),
             connect_port=lambda d: connections.append(('uavatt', copy.deepcopy(d))) or {}),
         uavpos=types.SimpleNamespace(uav_input=lambda: {'uav_input': {
-            'ts': _ts(w.t), 'intrinsic': 0, 'thrust': dict(zip('xyz', w.thrust.tolist())),
+            # uavpos publishes at 1 kHz: every read sees a newer sample
+            'ts': _ts(w.tick()), 'intrinsic': 0, 'thrust': dict(zip('xyz', w.thrust.tolist())),
             'att': None, 'avel': None, 'aacc': None}},
             set_servo_gain=set_servo_gain, get_servo_parameters=get_servo_parameters,
             reference=lambda path: Publisher(), set_state=set_state, get_reference=get_reference,
             connect_port=lambda d: w.uavpos_connections.append(copy.deepcopy(d)) or {},
-            genom_state=lambda: {'genom_state': {'servo': 'fake'}}, servo=lambda ack=False: 'ack'),
+            genom_state=lambda: {'genom_state': {'servo' if w.uavpos_servo_running else 'idle': 'fake'}},
+            servo=lambda ack=False: 'ack'),
         rotorcraft=types.SimpleNamespace(**rc_attrs),
         waypoints=[(0.0, (0, 0, 1.0, 0, 5)), (0.1, (1.55, 0, 1.0, 0, 2))],
         BODY_X_CONTACT=1.55,
