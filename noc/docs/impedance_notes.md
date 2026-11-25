@@ -206,3 +206,57 @@ the group decision excludes. Source: phynt §set_state.
   - whether the written state reaches `get_reference`
   - whether `uav_input` keeps updating
   - the `genom_state` of uavpos
+
+## 9. Impedance chain for t05 (static K), and phynt with af = 0
+
+Group decision 2026-11-25 (option B). Static, QP and NMPC impedance use one chain. Only the K policy
+differs.
+
+```
+maneuver (trajectory generator) -> ManeuverHold -> K policy -> reference shaping -> noc publisher -> uavpos.reference
+phynt: enable(wo=1, af=0); WO only, not in the reference chain
+```
+
+- Code:
+  - `noc/control/impedance_loop.py`: `ImpedanceLoop`, `ManeuverHold`, `ReferencePublisher`
+  - `noc/control/k_policy.py`: `ConstantK`; QP and NMPC go here later
+  - `setup_06a.after_start(m, 'impedance', reference_port=...)`
+- No clamping and no safety layer. The contact behaviour comes only from the uavpos law with the K the
+  policy returns.
+
+**Why §4 does not work as written.** maneuver publishes `desired.pos` only while a motion runs. Before
+the first goto, and after every goto ends, `desired` has no position. In t04 it had one for only 26 % of
+the flight. A goto to the current pose executes nothing. Details: `noc/results/05_preflight_diagnosis.md`.
+`ManeuverHold` therefore holds the last position, with v_d = a_d = 0, while maneuver is idle.
+
+**Profile shape.** The maneuver doc gives a goto's inputs (target, duration) and the v/a/j/s limits
+(06a: 1 / 0.8 / 5 / 25). It does not give the profile. The t04 profiles in `maneuver.log` match no
+fixed rest-to-rest polynomial [HESAP]:
+
+| goto | distance, duration | v_max / (d/T) measured | quintic | 7th order |
+|---|---|---|---|---|
+| takeoff z | 0.78 m, 5 s | 1.14 | 1.875 | 2.19 |
+| x 0 → 1.2 | 1.2 m, 4 s | 1.26 | 1.875 | 2.19 |
+| x 1.2 → 1.55 (contact) | 0.35 m, 2 s | 1.54 | 1.875 | 2.19 |
+| x 1.55 → 1.2 | 0.35 m, 3 s | 1.23 | 1.875 | 2.19 |
+
+The planner is limit-dependent, and its algorithm is not documented. So the loop does not re-implement
+it: maneuver stays the generator, and the nominal reference equals the t04 one by construction.
+
+**phynt with af = 0: what does it write to `desired`?** Measured on the ground by
+`t05_impedance_baseline --check`, result in `check.json['phynt_af0_probe']`. The method:
+
+- The loop holds the ground pose (nominal frozen), so uavpos does not follow.
+- maneuver runs a 0.3 m, 2 s goto.
+- Every 20 ms the probe records `maneuver.desired`, `phynt.desired` and `phynt.get_reference`, during
+  the motion and for 2.5 s after it.
+- Summary:
+  - max |phynt.desired − maneuver.desired| at shifts of 0–10 periods (best shift = lag)
+  - fraction of idle samples where phynt has a position
+  - distance from the last maneuver position, and drift while idle
+
+**Result: pending.** To be filled from the first `--check` with this code. Questions:
+
+- Pure pass-through (best shift 0, error ~0)?
+- A delay or dynamics?
+- What phynt holds when maneuver is idle?

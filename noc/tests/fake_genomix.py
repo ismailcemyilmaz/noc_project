@@ -73,6 +73,14 @@ class FakeWorld:
             self.t += 0.001
         return self.t
 
+    def publish_tick(self):
+        """uavpos publishes uav_input at 1 kHz: every read sees a newer stamp (1 us in physics mode,
+        where the simulated time otherwise advances only with reference writes)."""
+        if self.physics:
+            self.t += 1e-6
+            return self.t
+        return self.tick()
+
     # --- t05b: uavpos force law (05a) + rigid-body translation, 1 kHz sub-steps ------------
     def integrate(self, p_r, v_r, a_r, dt_total=None, dt=0.001, g=9.81):
         self.physics = True
@@ -143,10 +151,13 @@ def make_module(world=None, rotor_measure_ok=True):
     def goto(x, y, z, yaw, dur, ack=False):
         w.gotos.append((x, y, z, yaw, dur, ack))
         target = np.array([x, y, max(z, 0.21)], float)
-        if np.linalg.norm(target - w.pos) > 1e-6:          # zero-length goto: nothing to execute
-            w.motion_end = w.t + dur * w.motion_scale
+        start = w.motion_target if w.motion_target is not None else w.pos
+        if np.linalg.norm(target - start) > 1e-6:          # zero-length goto: nothing to execute
+            # with the t05b/t05 physics (time advances 20 ms per reference write) durations are real
+            w.motion_end = w.t + dur * (1.0 if w.physics else w.motion_scale)
             w.motion_target = target
-        w.pos = target
+        if not w.physics:                                   # without physics the fake drone jumps there
+            w.pos = target
         return Handle() if ack else {}
 
     def set_current_state(ack=False):
@@ -247,7 +258,7 @@ def make_module(world=None, rotor_measure_ok=True):
             connect_port=lambda d: connections.append(('uavatt', copy.deepcopy(d))) or {}),
         uavpos=types.SimpleNamespace(uav_input=lambda: {'uav_input': {
             # uavpos publishes at 1 kHz: every read sees a newer sample
-            'ts': _ts(w.tick()), 'intrinsic': 0, 'thrust': dict(zip('xyz', w.thrust.tolist())),
+            'ts': _ts(w.publish_tick()), 'intrinsic': 0, 'thrust': dict(zip('xyz', w.thrust.tolist())),
             'att': None, 'avel': None, 'aacc': None}},
             set_servo_gain=set_servo_gain, get_servo_parameters=get_servo_parameters,
             reference=lambda path: Publisher(), set_state=set_state, get_reference=get_reference,

@@ -332,8 +332,16 @@ def analyse(log_dir, crit):
             pos['tip_surface_x_mean'] = float(tip.mean())
             pos['penetration_mean_m'] = float(tip.mean() - P.X_WALL)
             pos['penetration_max_m'] = float(tip.max() - P.X_WALL)
-            if L.get('maneuver') is not None and L['maneuver'].n:
+            nz = load_npz(log_dir)
+            if nz is not None and 'loop.p_d' in nz:
+                xd = np.interp(pm['ts'][m], nz['t_wall'], nz['loop.p_d'][:, 0])
+                pos['x_d_source'] = 'npz loop.p_d (nominal held by the impedance loop)'
+            elif L.get('maneuver') is not None and L['maneuver'].n:
                 xd = np.interp(pm['ts'][m], L['maneuver']['ts'], L['maneuver']['x'])
+                pos['x_d_source'] = 'maneuver.log'
+            else:
+                xd = None
+            if xd is not None:
                 d0 = xd - x
                 pos.update(x_d_mean=float(xd.mean()), d0_mean_m=float(d0.mean()), d0_std_m=float(d0.std()))
         rep['position'] = pos
@@ -352,6 +360,7 @@ def analyse(log_dir, crit):
     else:
         rtf_ft = None
     rep['rtf'] = dict(rtf_logs.run_rtf(log_dir), ft_stamps_over_contact=rtf_ft)
+    rep['loop'] = loop_stats(load_npz(log_dir))
     rtf_run = rtf_ft or ((rep['rtf'].get('from_logs') or {}).get('rtf'))
     if S and ev_contact and ev_retreat:
         rep['impact'] = impact(S, L.get('pom'), ev_contact['wall_start'], ev_retreat['wall_start'], rtf_run)
@@ -369,6 +378,18 @@ def analyse(log_dir, crit):
 # ---------------------------------------------------------------- outputs
 def _f(x, fmt='{:.3f}'):
     return '–' if x is None or (isinstance(x, float) and math.isnan(x)) else fmt.format(x)
+
+
+def loop_md(lp):
+    if not lp:
+        return 'no loop record in the npz'
+    pm, wm = lp.get('period_ms') or {}, lp.get('write_ms') or {}
+    return (f"ConstantK; K used {lp['K_distinct']}, K_v {lp['K_v_distinct']}; max |p_r − p_d| "
+            f"{lp['max_abs_p_r_minus_p_d']:.2e} m (identity expected). Period mean {_f(pm.get('mean'), '{:.2f}')} / "
+            f"p95 {_f(pm.get('p95'), '{:.2f}')} / max {_f(pm.get('max'), '{:.1f}')} ms, {pm.get('n_over_30')} over 30 ms; "
+            f"write mean {_f(wm.get('mean'), '{:.2f}')} / p95 {_f(wm.get('p95'), '{:.2f}')} ms; nominal from a live "
+            f"maneuver sample {100 * lp['nominal_live_frac']:.0f} % of the periods (rest: held); loop errors "
+            f"{lp['n_loop_errors']}.")
 
 
 def impact_table(i5, i4, rtf4):
@@ -450,6 +471,8 @@ def report_md(R, info):
          '## Impact (reported, not gated; simulation time unless noted)', '',
          impact_table(rep.get('impact') or {}, ((rep.get('t04_context') or {}).get('impact')) or {},
                       (rep.get('t04_context') or {}).get('rtf_ft_stamps')), '',
+         '## Impedance loop', '',
+         loop_md(rep.get('loop')), '',
          '## WO estimate vs F/T (same window, wall clock)', '',
          f"- WO efx median {_f(wo.get('efx_median_N'), '{:+.3f}')} N, F/T median {_f(wo.get('ft_median_N'), '{:+.3f}')} N, "
          f"difference {_f(wo.get('diff_median_N'), '{:+.3f}')} N; means: difference {_f(wo.get('diff_mean_N'), '{:+.3f}')} N; "
@@ -496,6 +519,33 @@ def plot(path, R, S, L):
 
 NPZ_NAME = 't05_impedance_baseline.npz'
 CHECK_DIR = os.path.join(REPO, 'logs', 'noc', 't05_baseline_check')
+
+
+def load_npz(log_dir):
+    p = os.path.join(log_dir, NPZ_NAME)
+    if not os.path.exists(p):
+        return None
+    with np.load(p) as d:
+        return {k: d[k] for k in d.files if not k.endswith('_json')}
+
+
+def loop_stats(nz):
+    """Impedance loop record (t05 with noc/control/impedance_loop.py): period, write time, K used."""
+    if nz is None or 'loop.period_s' not in nz:
+        return None
+    per = nz['loop.period_s'][np.isfinite(nz['loop.period_s'])] * 1e3
+    wr = nz['loop.write_s'][np.isfinite(nz['loop.write_s'])] * 1e3
+    K = np.unique(nz['loop.K'], axis=0)
+    Kv = np.unique(nz['loop.K_v'], axis=0)
+    out = dict(n=int(nz['i'].size),
+               period_ms=dict(mean=float(per.mean()), p95=float(np.percentile(per, 95)), max=float(per.max()),
+                              n_over_30=int((per > 30).sum())) if per.size else None,
+               write_ms=dict(mean=float(wr.mean()), p95=float(np.percentile(wr, 95)), max=float(wr.max())) if wr.size else None,
+               K_distinct=K.tolist(), K_v_distinct=Kv.tolist(),
+               nominal_live_frac=float(np.mean(nz['loop.nominal_live'])),
+               max_abs_p_r_minus_p_d=float(np.nanmax(np.abs(nz['loop.p_r'] - nz['loop.p_d']))),
+               n_loop_errors=int(sum(1 for e in nz['loop.error'] if e)))
+    return out
 
 
 def n_samples(log_dir):

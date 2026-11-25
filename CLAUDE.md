@@ -46,13 +46,13 @@
   - `flight.Safety`.
   Redirect `LOG_DIR` to `logs/noc/<exp>/`; 06a `stop()` otherwise overwrites `logs/06a-*`.
 - Controller mode: `setup_06a.setup(m, mode)` with `'admittance'` (default, 06a chain) or `'impedance'`
-  (phynt WO only, AF off, 06a gains, Kixy = 0 checked). Impedance needs `setup_06a.after_start(m,
-  'impedance')` right after 06a `start()`, because `start()` re-enables the AF. after_start currently
-  REFUSES to connect uavpos to maneuver/desired (idle desired has no pos); reference chain choice open
-  (`noc/results/05_preflight_diagnosis.md` §4).
-  Template: `noc/tests/t05_impedance_baseline.py` (F/T logger in the container via `docker exec`).
-  t05 has no safety layer on the contact: it aborts only on software errors (read/write error, stale
-  uav_input, pending source); force and rotor signals are recorded, never trip. Approach = t04 approach.
+  (phynt WO only, AF off, 06a gains, Kixy = 0 checked). Impedance chain (static, QP, NMPC share it;
+  only the K policy differs): maneuver -> `ManeuverHold` -> K policy (`noc/control/k_policy.py`) ->
+  reference shaping -> noc publisher -> uavpos.reference (`noc/control/impedance_loop.py`). Connect with
+  `setup_06a.after_start(m, 'impedance', reference_port=...)` right after 06a `start()` (start re-enables
+  the AF). Never connect uavpos to maneuver/desired directly. No clamping / safety layer on the contact.
+  Template: `noc/tests/t05_impedance_baseline.py` (ConstantK; F/T logger in the container via
+  `docker exec`; aborts only on software errors; approach = t04 approach; impedance_notes.md §9).
 - Reference controller/AF config: `noc/config/af_on_baseline.json` (AF-on, run t01).
 - genomix from Python: read only output ports and attribute services. Input ports such as
   `phynt.reference` need a path argument; use `noc/common/telekyb_io.py`.

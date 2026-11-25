@@ -100,4 +100,12 @@ fark, referansı kimin tuttuğu.
 | B | uavpos'a kendi yayıncımız (t05b `pub` yolu); referans sabit p_d | phynt ve maneuver referans zincirinin dışında | Yaklaşma maneuver değil kendi profilimiz olur, t04 ile birebir aynı değil. |
 | C | Önce yerde sonda (`--check --probe-idle-reference`), sonra karar | uavpos'un konumsuz referansla ne yaptığını ölçer | Yerde bir bağlantı denemesi gerektirir (opt-in). Doğrudan zincir yine de her goto sonunda konumsuz kalır. |
 
-Uygulamadan önce senin seçimini bekliyorum.
+**Karar (2026-11-25): B.** Referansı kendi yayıncımız yazıyor. Zincir:
+
+```
+maneuver -> ManeuverHold -> ConstantK -> referans şekillendirme -> noc publisher -> uavpos.reference
+```
+
+phynt yalnız WO olarak çalışıyor (`af = 0`). maneuver üreteç olarak kalıyor ve boştayken son konum
+tutuluyor; böylece yaklaşma profili t04 ile aynı oluyor. Ayrıntılar: `noc/docs/impedance_notes.md` §9;
+ölçüt dosyasında change_log.
