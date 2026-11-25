@@ -177,7 +177,7 @@ class PubWriter:
         t = self.clock()
         data = dict(ts={'sec': int(t), 'nsec': int((t % 1.0) * 1e9)}, intrinsic=False,
                     **state_fields(p_r, v_r, a_r))
-        self.pub(data)
+        self.pub({'reference': data})   # genomix port data is keyed by the port name
 
 
 class SetStateWriter:
@@ -222,9 +222,10 @@ def fixed_gains(m, cfg):
     """Set the fixed uavpos gains (Kixy = Kiz = 0) and verify the read-back."""
     cmd = dict(cfg['gains'])
     before = io.read_uavpos_servo_gain(m.uavpos)
-    m.uavpos.set_servo_gain({'gain': cmd})
+    m.uavpos.set_servo_gain({'gain': dict(cmd)})   # genomix empties the dicts it encodes: pass a copy
     back = io.read_uavpos_servo_gain(m.uavpos)
-    ok = all(math.isclose(back[k], cmd[k], rel_tol=1e-12, abs_tol=1e-15) for k in cmd)
+    ok = set(cmd) == set(io.SERVO_GAIN_FIELDS) and \
+        all(math.isclose(back[k], cmd[k], rel_tol=1e-12, abs_tol=1e-15) for k in cmd)
     if not ok:
         raise RuntimeError(f'uavpos gains read back {back} != commanded {cmd}')
     return dict(before=before, commanded=cmd, read_back=back)

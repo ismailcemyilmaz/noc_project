@@ -138,8 +138,10 @@ def make_module(world=None, rotor_measure_ok=True):
         w.gain_calls.append(copy.deepcopy(arg))
         if w.gain_raise is not None:
             raise w.gain_raise
+        g = arg['gain']
+        new = {k: float(g.pop(k)) for k in list(g)}   # real genomix pops struct fields from the caller's dict
         if not w.gain_ignore:
-            w.servo_gain = {k: float(v) for k, v in arg['gain'].items()}
+            w.servo_gain = new
         return {}
 
     def get_servo_parameters():
@@ -158,8 +160,12 @@ def make_module(world=None, rotor_measure_ok=True):
         name = 'genomix/uavpos/noc_ref'
 
         def __call__(self, data):
+            # real genomix: port data keyed by the port name; a flat dict fails with
+            # "missing value for reference.ts.sec" (seen in logs/noc/t05b_check, 2026-11-25)
+            if set(data) != {'reference'} or 'sec' not in data['reference'].get('ts', {}):
+                raise TypeError('missing value for reference.ts.sec')
             w.pub_writes += 1
-            _write(data)
+            _write(data['reference'])
 
     def set_state(**kw):
         w.state_calls += 1

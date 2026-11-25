@@ -129,7 +129,10 @@ class TestDryRunFlight(_Base):
         for x in ev['x_unaffected']:
             self.assertLess(abs(x['x_mean_shift_m']), 1e-9)
         self.assertLess(mod.world.pos[2], 0.22)              # landed
-        self.assertEqual(self.meta()['gains']['read_back']['Kiz'], 0.0)
+        g = self.meta()['gains']
+        self.assertEqual(g['read_back']['Kiz'], 0.0)
+        self.assertEqual(set(g['commanded']), {'Kpxy', 'Kpz', 'Kvxy', 'Kvz', 'Kixy', 'Kiz'})   # not emptied
+        self.assertEqual(g['commanded'], g['read_back'])
 
     def test_pub_path(self):
         rc, mod = self.run_t05b(path='pub')
