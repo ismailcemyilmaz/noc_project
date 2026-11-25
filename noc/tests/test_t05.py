@@ -170,6 +170,50 @@ class TestDryRun(_Base):
         self.assertTrue(self.meta()['safe_land']['done'])
 
 
+class TestAbortPolicy(_Base):
+    def test_large_force_and_rotor_do_not_abort(self):
+        w = world()
+        w.f_ext[:] = [20.0, 0.0, 0.0]            # far above SAFETY f_max = 3.5 N
+        w.thrust[:] = [10.0, 0.0, 26.7]
+        w.rotor_vel = [99.5] * 6                 # above SAFETY w_hi
+        rc, mod, _ = self.run_t05(w)
+        self.assertEqual(rc, 0)
+        self.assertIsNone(self.meta()['abort'])
+
+    def test_read_error_aborts_and_lands(self):
+        w = world()
+        mod = make_module(w)
+        n = {'c': 0}
+        orig = mod.uavpos.uav_input
+
+        def ui():
+            n['c'] += 1
+            if n['c'] == 400:
+                raise RuntimeError('genomix: connection reset')
+            return orig()
+        mod.uavpos.uav_input = ui
+        mk = lambda path, where: FakeFtLogger(path, world=w)
+        with mock.patch.multiple(T, OUT_DIR=os.path.join(self.tmp, 'run'), PACE=False, FT_WAIT_S=2.0), \
+                mock.patch.object(setup_06a.time, 'sleep', lambda s: None):
+            rc = T.run_flight(load=lambda d, h=None: mod, make_logger=mk, fetch_logs=lambda d: {},
+                              read_rtf=lambda where: dict(RTF))
+        self.assertEqual(rc, 1)
+        meta = self.meta()
+        self.assertIn('read error uav_input', meta['abort']['reasons'][0])
+        self.assertEqual(w.gotos[-1][2], 0.0)    # retreat + land goto
+
+    def test_scenario_in_meta_matches_t04_approach(self):
+        from noc.tests import t04_ft_check as T4
+        rc, mod, _ = self.run_t05()
+        sc = self.meta()['scenario']
+        c = [g for g in sc['gotos'] if g['role'] == 'contact'][0]
+        t4 = [a for t, a in T4.WAYPOINTS if a[0] == T4.X_CONTACT][0]
+        free4 = [a for t, a in T4.WAYPOINTS if a[0] == T4.X_FREE][0]
+        self.assertEqual(tuple(c['args']), tuple(t4))                    # same target and 2 s duration
+        f = [g for g in sc['gotos'] if g['role'] == 'free'][0]
+        self.assertEqual(f['args'][0], free4[0])                         # from the same hover point
+
+
 class TestDockerFtLogger(unittest.TestCase):
     def test_command_and_stop(self):
         path = os.path.join(T.REPO, 'logs', 'noc', 't05_baseline', 'ft.log')

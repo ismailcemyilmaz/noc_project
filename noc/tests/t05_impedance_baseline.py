@@ -6,21 +6,28 @@ tracks maneuver/desired directly (setup_06a mode 'impedance': AF out of the refe
 phynt WO only). Gains stay at the 06a defaults (Kpxy 5, Kvxy 7, Kpz 25, Kvz 18, Kixy 0, Kiz 1);
 no gain change, no ramp. Prediction in steady contact: F = Kpxy * d0 = 5 * 0.184 = 0.92 N.
 
-Pre-registered criteria, timeline and gains: noc/config/t05_impedance_baseline_criteria.json
-(read from there; committed before this script). Analysis: noc/analysis/a05_impedance_baseline.py.
+Pre-registered criteria: noc/config/t05_impedance_baseline_criteria.json (committed before the
+flight; change_log). Analysis: noc/analysis/a05_impedance_baseline.py.
 
-Scenario (nominal wall s, from the criteria file):
+Scenario (SCENARIO below, recorded in meta.json['scenario']; nominal wall s). The approach is
+the t04 (admittance) approach: same target x = 1.55 (06a BODY_X_CONTACT), same 2 s maneuver
+duration, from the same free hover point x = 1.2, so both modes meet the wall under the same
+condition. Only the hold is longer (30 s).
    2  goto (0, 0, 1) 5 s        takeoff
   10  goto (1.2, 0, 1) 4 s      free hover
   20  phynt.set_wo_zero(2 s)    WO calibration
   26-34 FREE1                   F/T bias
-  34  goto (1.30, 0, 1) 3 s     pre-contact (tip surface ~6 cm from the wall)
-  40  goto (1.55, 0, 1) 8 s     slow contact approach (no AF compliance in the chain)
-  48-78 CONTACT                 30 s steady contact
-  78  goto (1.2, 0, 1) 3 s      retreat
-  84-92 FREE2
-  92  goto (0, 0, 0) 5 s        land
- 100  stop()
+  34  goto (1.55, 0, 1) 2 s     contact approach (as t04)
+  36-66                         30 s contact hold (CONTACT window 44-66: settled part, as t04 starts at 44)
+  66  goto (1.2, 0, 1) 3 s      retreat
+  72-80 FREE2
+  80  goto (0, 0, 0) 5 s        land
+  88  stop()
+
+No safety layer on the contact: aborts happen ONLY on software errors (a read error of a
+non-pending source, a write/goto exception, uav_input not advancing for STALE_S = lost
+connection, a pending source not ready). Force, lateral force, segment error and rotor speeds
+are computed by flight.Safety, recorded, and never trip.
 
 F/T: noc/experiments/log_ft.sh records /noc/ee_ft into <out>/ft.log. From the host it runs in
 the container through `docker exec tk3lab setsid -w ...` (pid file next to ft.log, stopped with
@@ -30,7 +37,7 @@ than FT_MIN_MSGS messages arrive within FT_WAIT_S after start().
 Logged (50 Hz npz + component logs): pom state, maneuver desired, uavpos.get_reference,
 uav_input, phynt external_wrench (f_ext) and desired, rotor speeds, last F/T sample, safety signals.
 meta.rtf.start / .end: Gazebo /stats (noc/common/rtf.py), recorded only.
-Errors: a safety trip or an exception while flying -> blocking retreat + land, then 06a stop().
+Software error while flying -> blocking retreat + land, then 06a stop().
 
 HOST (sim_noc.sh up, Gazebo Play pressed):
   export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Networks.bridge.IPAddress}}'):8080
@@ -58,6 +65,7 @@ from noc.common import rtf as rtf_mod
 from noc.common import setup_06a
 from noc.common import telekyb_io as io
 from noc.common.flight import (SAFETY, Safety, components, read_all, jdump, git_rev, snapshot, make_ev, retreat)
+# SAFETY / Safety: signals only (recorded in the npz as safety.*); t05 never trips on them.
 from noc.tests.t02_live_k import check_contact_x
 from noc.tests.t03_k_ramp import Pending, classify_preflight, PENDING_SOURCES
 from noc.tests.t04_ft_check import FtLogger, ft_window, ft_summary
@@ -76,18 +84,38 @@ PACE = True                 # False in host dry runs
 FT_WAIT_S = 5.0
 FT_MIN_MSGS = 50
 CHECK_GROUND_S = 2.0
-VERIFY_AT = {'contact': 63.0}     # nominal s: chain read-back during steady contact
+VERIFY_AT = {'contact': 60.0}     # nominal s: chain read-back during steady contact
+STALE_S = 0.5               # uav_input.ts not advancing for this long -> connection lost (software abort)
+
+SCENARIO = dict(
+    note='approach identical to t04 (noc/tests/t04_ft_check.py WAYPOINTS): x 1.2 -> 1.55 in one 2 s goto',
+    gotos=[
+        dict(t=2.0, args=[0.0, 0.0, 1.0, 0, 5.0], role='takeoff'),
+        dict(t=10.0, args=[1.2, 0.0, 1.0, 0, 4.0], role='free'),
+        dict(t=34.0, args=[1.55, 0.0, 1.0, 0, 2.0], role='contact'),
+        dict(t=66.0, args=[1.2, 0.0, 1.0, 0, 3.0], role='retreat'),
+        dict(t=80.0, args=[0.0, 0.0, 0.0, 0, 5.0], role='land'),
+    ],
+    approach=dict(from_x=1.2, to_x=1.55, duration_s=2.0, t_nominal=34.0, same_as='t04 contact goto'),
+    contact_hold_s=30.0,
+    wo_zero=[20.0, 2.0],
+    windows=dict(FREE1=[26.0, 34.0], CONTACT=[44.0, 66.0], FREE2=[72.0, 80.0]),
+    stop=88.0)
 
 
 # ---------------------------------------------------------------- configuration
-def load_criteria(path=None):
+def load_criteria(path=None, scenario=None):
+    """Criteria (gains, contact point) from the file; timeline from SCENARIO (criteria change_log:
+    timeline_nominal_s is no longer read)."""
     with open(CRITERIA if path is None else path) as f:
         c = json.load(f)
-    tl, e = c['timeline_nominal_s'], c['experiment']
-    return dict(raw=c, gotos=[(float(g[0]), tuple(float(x) for x in g[1:4]) + (0, float(g[5]))) for g in tl['gotos']],
-                wo_zero=(float(tl['wo_zero'][0]), float(tl['wo_zero'][1])),
-                windows={k: (float(a), float(b)) for k, (a, b) in tl['windows'].items()},
-                tf=float(tl['stop']), gains=e['uavpos_gains_expected'], x_contact=float(e['x_contact_m']))
+    e, sc = c['experiment'], SCENARIO if scenario is None else scenario
+    return dict(raw=c, scenario=sc,
+                gotos=[(float(g['t']), tuple(float(x) for x in g['args'][:3]) + (0, float(g['args'][4])))
+                       for g in sc['gotos']],
+                wo_zero=(float(sc['wo_zero'][0]), float(sc['wo_zero'][1])),
+                windows={k: (float(a), float(b)) for k, (a, b) in sc['windows'].items()},
+                tf=float(sc['stop']), gains=e['uavpos_gains_expected'], x_contact=float(e['x_contact_m']))
 
 
 def resolve_target(force_container=False, environ=None):
@@ -205,8 +233,10 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, make_logge
     os.makedirs(OUT_DIR, exist_ok=True)
     cfg = load_criteria()
     meta = dict(git_rev=git_rev(), where=where, genomix_host=host, mode=MODE, criteria_file=CRITERIA,
-                criteria=cfg['raw'], dt=DT, model_06a=setup_06a.MODEL_06A, model=ft_log.model_info(),
-                safety=SAFETY, safety_version=flight.SAFETY_VERSION, goto_mode='ack=True (flight.goto)',
+                criteria=cfg['raw'], scenario=cfg['scenario'], dt=DT, stale_s=STALE_S,
+                abort_policy='software errors only (read error of a non-pending source, write/goto exception, '
+                             'uav_input stale > stale_s, pending source not ready); Safety signals recorded, never trip', model_06a=setup_06a.MODEL_06A, model=ft_log.model_info(),
+                safety_signals_cfg=SAFETY, safety_version=flight.SAFETY_VERSION, goto_mode='ack=True (flight.goto)',
                 pending_sources=list(PENDING_SOURCES), ft_wait_s=FT_WAIT_S, ft_min_msgs=FT_MIN_MSGS,
                 seed=None, seed_note='no RNG in this script; simulator has no recorded seed',
                 started_unix=time.time(), abort=None, ft_live={}, verify={},
@@ -249,6 +279,7 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, make_logge
         gotos, windows = cfg['gotos'], cfg['windows']
         N = int(round(cfg['tf'] / DT))
         wo_done, gi = False, 0
+        last_ui_ts, last_ui_change = math.nan, time.time()
         win_state = {k: None for k in windows}
         verify_pending = dict(VERIFY_AT)
         t0 = time.time()
@@ -299,7 +330,13 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, make_logge
                     tgt[s_] = tgt.get(s_, 0) + 1
             pend_flags = {s_: pend.is_pending(s_) for s_ in PENDING_SOURCES}
             pend_trip = pend.update(row, errors, time.time())
-            trips, sig = safety.check(row, wo_done, seg)
+            _, sig = safety.check(row, wo_done, seg)      # recorded only: no force / rotor / segment trip
+            trips = [f'read error {s_}: {e}' for s_, e in errors.items() if e and not pend.is_pending(s_)]
+            ui_ts = row['uav_input'][0]['ts']
+            if np.isfinite(ui_ts) and ui_ts != last_ui_ts:
+                last_ui_ts, last_ui_change = ui_ts, time.time()
+            if time.time() - last_ui_change > STALE_S:
+                trips.append(f'uav_input.ts stale for {time.time() - last_ui_change:.2f} s (connection lost)')
             lg.tail.poll()
             last = lg.tail.rows[-1] if lg.tail.n else (math.nan,) * len(ft_log.COLS)
             rec.add_scalar('i', i)
@@ -334,7 +371,7 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, make_logge
                 meta['abort'] = dict(t_nominal=ts, t_wall=t_wall, reasons=trips,
                                      signals={k: (None if isinstance(v, float) and math.isnan(v) else v)
                                               for k, v in sig.items()})
-                print(f'[SAFETY] TRIP at t={ts:.2f}: {trips} -> retreat, land, stop()', flush=True)
+                print(f'[ABORT software error] t={ts:.2f}: {trips} -> retreat, land, stop()', flush=True)
                 retreat(m, ev, ts)
                 landed_safely = True
                 break

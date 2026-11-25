@@ -49,6 +49,8 @@
   (uavpos.reference <- maneuver/desired, phynt WO only, 06a gains, Kixy = 0 checked). Impedance needs
   `setup_06a.after_start(m, 'impedance')` right after 06a `start()`, because `start()` re-enables the AF.
   Template: `noc/tests/t05_impedance_baseline.py` (F/T logger in the container via `docker exec`).
+  t05 has no safety layer on the contact: it aborts only on software errors (read/write error, stale
+  uav_input, pending source); force and rotor signals are recorded, never trip. Approach = t04 approach.
 - Reference controller/AF config: `noc/config/af_on_baseline.json` (AF-on, run t01).
 - genomix from Python: read only output ports and attribute services. Input ports such as
   `phynt.reference` need a path argument; use `noc/common/telekyb_io.py`.

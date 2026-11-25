@@ -10,33 +10,32 @@ import numpy as np
 
 from noc.analysis import a05_impedance_baseline as A
 from noc.tests.fake_ft import wrench_line
+from noc.tests.t05_impedance_baseline import SCENARIO
 
 
 def build(d, F=-0.92, rtf=0.7, rotor=71.0, rotor_peak=None, spike=True, abort=None, seed=0):
-    """Wall timeline from the criteria file, simulation time = 100 + rtf * (wall - w0)."""
-    crit, _ = A.load_criteria()
-    tl = crit['timeline_nominal_s']
+    """Wall timeline from t05 SCENARIO, simulation time = 100 + rtf * (wall - w0)."""
     w0 = 1.79e9
     rng = np.random.default_rng(seed)
     ev = []
-    for g in tl['gotos']:
-        ev.append(dict(name='maneuver.goto(ack)', t_nominal=g[0], wall_start=w0 + g[0], wall_end=w0 + g[0] + 0.002,
-                       args={'args': g[1:]}))
-    for k, (a, b) in tl['windows'].items():
+    for g in SCENARIO['gotos']:
+        ev.append(dict(name='maneuver.goto(ack)', t_nominal=g['t'], wall_start=w0 + g['t'],
+                       wall_end=w0 + g['t'] + 0.002, args={'args': g['args']}))
+    for k, (a, b) in SCENARIO['windows'].items():
         ev.append(dict(name=f'window {k} start', t_nominal=a, wall_start=w0 + a, wall_end=w0 + a))
         ev.append(dict(name=f'window {k} end', t_nominal=b, wall_start=w0 + b, wall_end=w0 + b))
     with open(os.path.join(d, 'events.json'), 'w') as f:
         json.dump(ev, f)
     with open(os.path.join(d, 'meta.json'), 'w') as f:
-        json.dump(dict(git_rev='test', where='host', mode='impedance', abort=abort, error=None,
+        json.dump(dict(git_rev='test', where='host', mode='impedance', abort=abort, error=None, scenario=SCENARIO,
                        read_error_counts={}, rtf=dict(start=dict(window=rtf), end=dict(window=rtf))), f)
-    c_on, c_off = w0 + 48.0, w0 + 78.0          # contact: end of approach goto .. retreat goto
+    c_on, c_off = w0 + 36.0, w0 + 66.0          # contact: end of the contact goto .. retreat goto
     # F/T at 500 Hz of simulation time
     st = np.arange(100.0, 100.0 + rtf * 100.0, 0.002)
     tw = w0 + (st - 100.0) / rtf
     fx = np.where((tw >= c_on) & (tw < c_off), F, 0.0) + rng.normal(0, 0.05, st.size)
     if spike:
-        k = np.argmin(np.abs(tw - (w0 + 74.0)))
+        k = np.argmin(np.abs(tw - (w0 + 62.0)))
         fx[k] = -350.0
     with open(os.path.join(d, 'ft.log'), 'w') as f:
         f.write('# synthetic\n')
@@ -47,8 +46,9 @@ def build(d, F=-0.92, rtf=0.7, rotor=71.0, rotor_peak=None, spike=True, abort=No
     x = np.where((t >= c_on) & (t < c_off), 1.362, 1.2)
     z = np.where(air, 1.0, 0.2)
     with open(os.path.join(d, 'pom.log'), 'w') as f:
-        f.write('ts x y z roll pitch yaw\n')
-        for r in zip(t, x, 0 * t, z, 0 * t, 0 * t, 0 * t):
+        f.write('ts x y z roll pitch yaw vx\n')
+        vx = np.where((t >= c_on - 0.5) & (t < c_on), 0.2, 0.0)
+        for r in zip(t, x, 0 * t, z, 0 * t, 0 * t, 0 * t, vx):
             f.write(' '.join(f'{v:.6f}' for v in r) + '\n')
     with open(os.path.join(d, 'maneuver.log'), 'w') as f:
         f.write('ts x y z\n')
@@ -81,6 +81,29 @@ class TestHelpers(unittest.TestCase):
         self.assertAlmostEqual(e['F_N'], 5 * 500 / 505 * 0.19, places=9)
 
 
+class TestImpact(unittest.TestCase):
+    def test_impulse_train_with_rebound(self):
+        """Impulses every 20 ms (one 2 ms sample of -30 N, mean -1.5 N), a 0.4 s gap 0.5 s after the
+        first impact, steady again afterwards."""
+        rtf = 0.5
+        st = np.arange(0.0, 40.0, 0.002)
+        F = np.zeros(st.size)
+        on = (st >= 10.0) & (np.round((st - 10.0) / 0.002) % 10 == 0)
+        on &= ~((st >= 10.5) & (st < 10.9))
+        F[on] = -30.0
+        S = dict(stamp=st, tw=1000.0 + st / rtf, Fn=F, filt=A.moving_average(st, F, A.MA_S))
+        imp = A.impact(S, None, 1000.0 + 9.0 / rtf, 1000.0 + 39.0 / rtf, rtf)
+        self.assertAlmostEqual(imp['onset_sim'], 10.0, places=6)
+        self.assertTrue(imp['rebound'])
+        self.assertFalse(imp['contact_continuous'])
+        self.assertEqual(len(imp['separations']), 1)
+        self.assertAlmostEqual(imp['separations'][0]['start_after_onset_sim_s'], 0.48, delta=0.01)
+        self.assertAlmostEqual(imp['impulse_rate_hz'], 50.0, delta=1.0)
+        self.assertAlmostEqual(imp['F_steady_N'], 3.0, delta=0.05)       # 30 N * 2 ms / 20 ms
+        self.assertAlmostEqual(imp['peak_raw_N'], 30.0)
+        self.assertAlmostEqual(imp['settle_wall_s'], imp['settle_sim_s'] / rtf)
+
+
 class TestEndToEnd(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -110,6 +133,15 @@ class TestEndToEnd(unittest.TestCase):
             md = f.read()
         self.assertIn('0.616', md)
         self.assertIn('Status: **PASS**', md)
+        imp = R['reported']['impact']
+        self.assertAlmostEqual(imp['onset_after_goto_sim_s'], 2.0 * 0.7, delta=0.02)   # contact at goto end (2 s wall)
+        self.assertTrue(imp['contact_continuous'])
+        self.assertFalse(imp['rebound'])
+        self.assertAlmostEqual(imp['vx_at_onset_wall_m_s'], 0.2, delta=0.01)
+        self.assertAlmostEqual(imp['vx_at_onset_sim_m_s'], 0.2 / 0.7, delta=0.02)
+        self.assertGreater(imp['peak_raw_N'], 0.9)
+        self.assertLess(imp['settle_sim_s'], 1.0)
+        self.assertIn('| t05 impedance | t04 admittance', md)
 
     def test_force_outside_band_fails(self):
         build(self.d, F=-0.6)

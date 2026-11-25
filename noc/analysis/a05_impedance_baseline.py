@@ -11,8 +11,13 @@ criteria file; the gate thresholds are read from it.
       (sim time) before the retreat goto, within rel_tol of F_pred = Kpxy * d0 = 0.92 N
   C3  rotor speeds within [wmin / 0.9, 0.9 wmax] while airborne
 
-Reported, not gated: WO efx vs F/T, x position / d0 / tip penetration in contact, prediction
-variants, RTF (meta /stats, gyro vs optitrack, F/T stamps vs wall), t04 admittance context.
+Reported, not gated: impact (velocity at contact, F/T peak, rebound, continuity of contact,
+settling time to the steady force, with the run's RTF), WO efx vs F/T, x position / d0 / tip
+penetration in contact, prediction variants, RTF (meta /stats, gyro vs optitrack, F/T stamps vs
+wall). t04 (admittance) values from the same functions on logs/noc/t04_ft_check: context only.
+
+The scenario (goto roles, windows) is read from meta.json['scenario'] (criteria change_log:
+timeline_nominal_s is not read).
 
 Usage: .venv/bin/python -m noc.analysis.a05_impedance_baseline [log_dir]
 Writes noc/results/05_impedance_baseline/{metrics.json, contact.png} and
@@ -39,6 +44,7 @@ from noc.common import params as P
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 LOG_DIR = os.path.join(REPO, 'logs', 'noc', 't05_baseline')
+T04_DIR = os.path.join(REPO, 'logs', 'noc', 't04_ft_check')
 OUT_DIR = os.path.join(REPO, 'noc', 'results', '05_impedance_baseline')
 REPORT = os.path.join(REPO, 'noc', 'results', '05_impedance_baseline.md')
 CRITERIA = os.path.join(REPO, 'noc', 'config', 't05_impedance_baseline_criteria.json')
@@ -50,6 +56,15 @@ LAST_S = 10.0             # criteria definitions.contact_last_10s
 Z_FLY = 0.5               # criteria definitions.airborne_span
 GRID_HZ = 100.0
 T04_CONTEXT_N = 0.616     # 04_ft_check.md section 4 (short envelope), admittance chain, K_x = 10
+# impact (reported, not gated; chosen before the t05 flight, applied identically to t04)
+IMPULSE_N = 0.5           # contact impulse: |Fn - bias| > 0.5 N (04b_impulse_origin.md threshold)
+STEP_S = 0.002            # physics step: consecutive samples of one impulse
+GAP_S = 0.25              # separation: no impulse for > 0.25 s sim (t04 steady gaps: median 16 ms, p95 137 ms)
+PEAK_S = 1.0              # peak search after the onset (sim s)
+PEAK_MA_S = 0.1           # mean-force peak: 0.1 s moving average
+REBOUND_S = 2.0           # a separation starting within this time after the onset = rebound
+SETTLE_BAND = 0.10        # settled: 0.5 s MA within max(10 % F_ss, 2 std over the last 10 s) of F_ss
+SETTLE_MIN_OUT_S = 0.6    # excursions out of the band shorter than this (one impulse: <= 0.5 s) are ignored
 
 
 def load_criteria(path=CRITERIA):
@@ -101,6 +116,115 @@ def rotor_check(rc, span, wmin, wmax, frac):
                 max_frac_of_wmax=float(w.max() / wmax), passed=bool(w.max() <= hi and w.min() >= lo))
 
 
+def impulse_events(stamp, F, t_from, t_to, thr=IMPULSE_N, step=STEP_S):
+    """Contact impulses (04b): runs of consecutive samples with |F| > thr. Returns start times."""
+    m = (stamp >= t_from) & (stamp < t_to) & (np.abs(F) > thr)
+    t = stamp[m]
+    if t.size == 0:
+        return t
+    new = np.r_[True, np.diff(t) > 1.5 * step]
+    return t[new]
+
+
+def impact(S, pom, t_contact_wall, t_retreat_wall, rtf):
+    """Impact metrics in simulation time (wall-clock values = sim / rtf). S: ft signal dict.
+    The simulated contact is a train of short impulses (04b_impulse_origin.md), so contact is
+    judged on impulses and on moving averages, not on single samples."""
+    st, F, tw = S['stamp'], S['Fn'], S['tw']
+    t0 = sim_of_wall(tw, st, t_contact_wall)
+    t1 = sim_of_wall(tw, st, t_retreat_wall)
+    ev = impulse_events(st, F, t0, t1)
+    if ev.size == 0:
+        return dict(onset_sim=None, note=f'no |F| > {IMPULSE_N} N between the contact goto and the retreat')
+    t_on = float(ev[0])
+    i_on = int(np.argmin(np.abs(st - t_on)))
+    tw_on = float(tw[i_on])
+    gaps = np.diff(np.r_[ev, t1])
+    seps = [(float(a), float(g)) for a, g in zip(ev, gaps) if g > GAP_S and a + g < t1 - 1e-9]
+    reb = [x for x in seps if x[0] < t_on + REBOUND_S]
+    mp = (st >= t_on) & (st < t_on + PEAK_S)
+    ma_short = moving_average(st, F, PEAK_MA_S)
+    ma = S['filt']
+    steady = (st >= t1 - LAST_S) & (st < t1)
+    F_ss = float(abs(np.median(ma[steady]))) if steady.any() else math.nan
+    band = max(SETTLE_BAND * F_ss, 2 * float(np.std(ma[steady]))) if steady.any() else math.nan
+    chk = (st >= t_on) & (st < t1 - MA_S / 2)
+    out_band = chk & (np.abs(np.abs(ma) - F_ss) > band)
+    # runs outside the band; a single impulse moves the 0.5 s MA for at most 0.5 s -> ignore runs <= SETTLE_MIN_OUT_S
+    idx = np.flatnonzero(out_band)
+    runs = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if idx.size else []
+    long_runs = [r_ for r_ in runs if st[r_[-1]] - st[r_[0]] > SETTLE_MIN_OUT_S]
+    if long_runs:
+        t_last = float(st[long_runs[-1][-1]])
+        settle, censored = t_last - t_on, bool(t_last > t1 - MA_S / 2 - 1.0)
+    else:
+        settle, censored = 0.0, False
+    dur = t1 - t_on
+    res = dict(onset_sim=t_on, onset_wall=tw_on, onset_after_goto_sim_s=t_on - t0,
+               peak_raw_N=float(np.max(np.abs(F[mp]))) if mp.any() else None,
+               peak_ma_0p1s_N=float(np.max(np.abs(ma_short[mp]))) if mp.any() else None,
+               impulse_rate_hz=float(ev.size / dur) if dur > 0 else None,
+               impulse_gap_median_s=float(np.median(np.diff(ev))) if ev.size > 1 else None,
+               impulse_gap_max_s=float(np.max(gaps)) if gaps.size else None,
+               separations=[dict(start_after_onset_sim_s=a - t_on, duration_sim_s=d) for a, d in seps],
+               rebound=bool(reb), contact_continuous=not seps,
+               F_steady_N=F_ss, settle_band_N=band,
+               settle_sim_s=settle, settle_wall_s=settle / rtf if rtf else None, settle_censored=censored,
+               rtf=rtf, definitions=dict(impulse_N=IMPULSE_N, gap_s=GAP_S, rebound_s=REBOUND_S, peak_s=PEAK_S,
+                                         peak_ma_s=PEAK_MA_S, settle='0.5 s MA within max(10 % F_ss, 2 std) of F_ss; '
+                                                'excursions <= 0.6 s ignored',
+                                         F_ss='median of the 0.5 s MA over the last 10 s before the retreat'))
+    if pom is not None and pom.n:
+        res['vx_at_onset_wall_m_s'] = float(np.interp(tw_on, pom['ts'], pom['vx'])) if 'vx' in pom else None
+        res['vx_at_onset_sim_m_s'] = (res['vx_at_onset_wall_m_s'] / rtf
+                                      if (rtf and res['vx_at_onset_wall_m_s'] is not None) else None)
+        res['x_at_onset_m'] = float(np.interp(tw_on, pom['ts'], pom['x']))
+        w = (pom['ts'] >= tw_on) & (pom['ts'] <= tw_on + REBOUND_S / (rtf or 1.0))
+        if w.any():
+            x = pom['x'][w]
+            k = int(np.argmax(x))
+            res['x_max_after_onset_m'] = float(x[k])
+            res['x_backoff_after_max_m'] = float(x[k] - x[k:].min())
+    return res
+
+
+def ft_signal(log_dir, L, free1_wall):
+    """F/T in simulation time: stamps, mapped wall time, Fn - bias (world x), 0.5 s MA."""
+    A, info = ft_log.read_ft(os.path.join(log_dir, FT_NAME))
+    if info['n'] <= 10 or L.get('pom') is None or not L['pom'].n or None in free1_wall:
+        return None, info
+    o = np.argsort(A['stamp'], kind='stable')
+    A = {k: v[o] for k, v in A.items()}
+    tw, _ = A4.ft_wall_time(A, ENVELOPE_S)
+    Fn = A4.body_to_world_x(L, tw, np.column_stack([A['fx'], A['fy'], A['fz']]))
+    f1 = [sim_of_wall(tw, A['stamp'], x) for x in free1_wall]
+    mb = (A['stamp'] >= f1[0]) & (A['stamp'] < f1[1])
+    bias = float(Fn[mb].mean())
+    F = Fn - bias
+    return dict(tw=tw, stamp=A['stamp'], Fn=F, filt=moving_average(A['stamp'], F, MA_S), bias=bias,
+                free1_sim=f1, n_free1=int(mb.sum())), info
+
+
+def t04_context(log_dir=T04_DIR):
+    """Same impact / steady metrics on the t04 admittance run (context only)."""
+    if not os.path.isdir(log_dir):
+        return dict(error=f'{log_dir} missing')
+    with open(os.path.join(log_dir, 'events.json')) as f:
+        events = json.load(f)
+    L = read_dir(log_dir, names=('pom',))
+    W = A4.window_walls(events)
+    S, info = ft_signal(log_dir, L, W.get('FREE1', (None, None)))
+    con = goto_by_nominal(events, 34.0)        # t04 WAYPOINTS: contact goto (1.55, 2 s) at 34 s
+    ret = goto_by_nominal(events, 54.0)        # retreat at 54 s
+    if S is None or con is None or ret is None:
+        return dict(error='t04 F/T or events incomplete')
+    m = (S['tw'] >= con['wall_start']) & (S['tw'] <= ret['wall_start'])
+    rtf = float((S['stamp'][m][-1] - S['stamp'][m][0]) / (S['tw'][m][-1] - S['tw'][m][0]))
+    return dict(run='t04_ft_check (admittance, AF K_x = 10)', F_ft_report_N=T04_CONTEXT_N,
+                rtf_ft_stamps=rtf, impact=impact(S, L['pom'], con['wall_start'], ret['wall_start'], rtf),
+                note='same functions and thresholds as t05; t04 hold before the retreat is 18 s wall')
+
+
 def wall_equilibrium(x_ref, kp, k_wall, x_wall, reach):
     """Series springs Kp (reference) and K_WALL (wall): tip surface = x + reach."""
     pen0 = x_ref + reach - x_wall
@@ -135,28 +259,26 @@ def analyse(log_dir, crit):
     R['C1'] = dict(abort=meta.get('abort'), error=None if meta.get('error') is None else meta['error'][-300:],
                    read_errors=n_err, passed=bool(meta.get('abort') is None and meta.get('error') is None and n_err == 0))
 
+    # scenario (goto roles) from meta.json
+    sc = meta.get('scenario') or {}
+    role_t = {g['role']: g['t'] for g in sc.get('gotos', [])}
+    R['scenario'] = sc
+    ev_retreat = goto_by_nominal(events, role_t['retreat']) if 'retreat' in role_t else None
+    ev_contact = goto_by_nominal(events, role_t['contact']) if 'contact' in role_t else None
+
     # F/T in simulation time
-    A, info = ft_log.read_ft(os.path.join(log_dir, FT_NAME))
-    R['ft_file'] = info
     W = A4.window_walls(events)
-    gotos = crit['timeline_nominal_s']['gotos']
-    ev_retreat = goto_by_nominal(events, gotos[4][0])
-    ev_approach = goto_by_nominal(events, gotos[3][0])
+    S, info = ft_signal(log_dir, L, W.get('FREE1', (None, None)))
+    R['ft_file'] = info
     c2 = dict(F_pred_N=Pr['F_pred_N'], rel_tol=Pr['rel_tol'], band_N=Pr['band_N'],
               min_samples=C['C2_contact_force']['min_samples'], passed=False)
-    S = {}
-    if info['n'] > 10 and 'pom' not in R['missing_logs'] and ev_retreat and W.get('FREE1', (None, None))[1]:
-        o = np.argsort(A['stamp'], kind='stable')
-        A = {k: v[o] for k, v in A.items()}
-        tw, _ = A4.ft_wall_time(A, ENVELOPE_S)
-        Fn = A4.body_to_world_x(L, tw, np.column_stack([A['fx'], A['fy'], A['fz']]))
-        f1 = [sim_of_wall(tw, A['stamp'], x) for x in W['FREE1']]
-        mb = (A['stamp'] >= f1[0]) & (A['stamp'] < f1[1])
-        bias = float(Fn[mb].mean())
-        filt = moving_average(A['stamp'], Fn - bias, MA_S)
+    if S is not None and ev_retreat:
+        A = dict(stamp=S['stamp'])
+        tw, Fn, bias, filt = S['tw'], S['Fn'] + S['bias'], S['bias'], S['filt']
         t_end = sim_of_wall(tw, A['stamp'], ev_retreat['wall_start'])
+        S['t_end'] = t_end
         cf = contact_force(A['stamp'], filt, t_end)
-        c2.update(cf, bias_N=bias, free1_sim=f1, n_free1=int(mb.sum()))
+        c2.update(cf, bias_N=bias, free1_sim=S['free1_sim'], n_free1=S['n_free1'])
         if cf['n']:
             lo, hi = Pr['band_N']
             mw = (A['stamp'] >= t_end - LAST_S) & (A['stamp'] < t_end)
@@ -165,9 +287,9 @@ def analyse(log_dir, crit):
             c2['raw_min_max_N'] = [float((Fn - bias)[mw].min()), float((Fn - bias)[mw].max())]
             c2['window_wall'] = [float(tw[mw][0]), float(tw[mw][-1])]
             c2['passed'] = bool(cf['n'] >= c2['min_samples'] and abs(c2['rel_err']) <= Pr['rel_tol'])
-        S = dict(tw=tw, stamp=A['stamp'], Fn=Fn - bias, filt=filt, t_end=t_end)
     else:
-        c2['reason'] = 'missing F/T, pom.log, FREE1 or retreat event'
+        S = {}
+        c2['reason'] = 'missing F/T, pom.log, FREE1, scenario or retreat event'
     R['C2'] = c2
 
     # C3
@@ -230,6 +352,14 @@ def analyse(log_dir, crit):
     else:
         rtf_ft = None
     rep['rtf'] = dict(rtf_logs.run_rtf(log_dir), ft_stamps_over_contact=rtf_ft)
+    rtf_run = rtf_ft or ((rep['rtf'].get('from_logs') or {}).get('rtf'))
+    if S and ev_contact and ev_retreat:
+        rep['impact'] = impact(S, L.get('pom'), ev_contact['wall_start'], ev_retreat['wall_start'], rtf_run)
+        rep['impact']['rtf_source'] = 'F/T stamps over CONTACT' if rtf_ft else 'gyro vs optitrack'
+    try:
+        rep['t04_context'] = t04_context()
+    except Exception as e:      # context only; never blocks the report
+        rep['t04_context'] = dict(error=f'{type(e).__name__}: {e}')
     rep['t04_admittance_context'] = dict(F_ft_N=T04_CONTEXT_N, source='04_ft_check.md section 4 (short envelope)',
                                          chain='AF K_x = 10 in series with Kpxy = 5', note='context only')
     R['reported'] = rep
@@ -239,6 +369,42 @@ def analyse(log_dir, crit):
 # ---------------------------------------------------------------- outputs
 def _f(x, fmt='{:.3f}'):
     return '–' if x is None or (isinstance(x, float) and math.isnan(x)) else fmt.format(x)
+
+
+def impact_table(i5, i4, rtf4):
+    def row(name, key, fmt='{:.3f}', f=None):
+        g = (lambda d: d.get(key)) if f is None else f
+        return f"| {name} | {_f(g(i5), fmt) if not isinstance(g(i5), (bool, str)) else g(i5)} | " \
+               f"{_f(g(i4), fmt) if not isinstance(g(i4), (bool, str)) else g(i4)} |"
+    if not i5.get('onset_sim') and not i4.get('onset_sim'):
+        return f"no contact onset found (|F| > {IMPULSE_N} N): {i5.get('note')}"
+    L = ['| | t05 impedance | t04 admittance (context only) |', '|---|---|---|',
+         row('RTF used', 'rtf'),
+         row('velocity at contact, pom vx (wall clock) [m/s]', 'vx_at_onset_wall_m_s'),
+         row('velocity at contact, sim time = wall / RTF [m/s]', 'vx_at_onset_sim_m_s'),
+         row('onset after the contact goto [sim s]', 'onset_after_goto_sim_s'),
+         row('F/T peak, raw, first 1 s [N]', 'peak_raw_N', '{:.2f}'),
+         row('F/T peak, 0.1 s moving average, first 1 s [N]', 'peak_ma_0p1s_N', '{:.2f}'),
+         row('impulse rate in contact [Hz, sim]', 'impulse_rate_hz', '{:.1f}'),
+         row('impulse gap median / max [sim s]', 'impulse_gap_median_s', '{}',
+             f=lambda d: None if d.get('impulse_gap_median_s') is None else
+             f"{d['impulse_gap_median_s']:.3f} / {d['impulse_gap_max_s']:.3f}"),
+         row('x back-off after the max, 2 s [m]', 'x_backoff_after_max_m', '{:.4f}'),
+         row('rebound (separation within 2 s)', 'rebound', f=lambda d: str(d.get('rebound'))),
+         row('contact continuous until the retreat', 'contact_continuous', f=lambda d: str(d.get('contact_continuous'))),
+         row('number of separations', 'separations', '{:d}', f=lambda d: len(d.get('separations') or [])),
+         row('steady force F_ss, median 0.5 s MA, last 10 s [N]', 'F_steady_N'),
+         row('settling band [N]', 'settle_band_N'),
+         row('settling time into the band [sim s]', 'settle_sim_s', '{:.2f}'),
+         row('settling time [wall s] = sim / RTF', 'settle_wall_s', '{:.2f}'),
+         row('settling censored (last exit within 1 s of the end)', 'settle_censored',
+             f=lambda d: str(d.get('settle_censored')))]
+    return '\n'.join(L) + ('\n\nDefinitions: the simulated contact is a train of short impulses (04b); onset = first '
+                           'impulse |F| > 0.5 N after the contact goto; separation = no impulse for > 0.25 s; rebound = '
+                           'a separation within 2 s of the onset; settling on the 0.5 s moving average (mean force), band '
+                           'max(10 % F_ss, 2 std over the last 10 s), excursions ≤ 0.6 s ignored. t04: same code on '
+                           f'`logs/noc/t04_ft_check` (RTF from F/T stamps {_f(rtf4)}); its hold before the retreat is '
+                           'shorter (18 s wall), so its steady force and settling are less settled.')
 
 
 def report_md(R, info):
@@ -281,6 +447,9 @@ def report_md(R, info):
          f"Kpxy·d0 measured {_f(pv.get('F_Kpxy_d0_measured_N'))} N; idealised wall equilibrium (K_WALL 500 N/m) "
          f"{_f(weq.get('F_N'))} N, d0 {_f(weq.get('d0_m'), '{:.4f}')} m.",
          f"- **Context only:** t04, admittance chain (AF K_x = 10 in series with Kpxy = 5): F/T {T04_CONTEXT_N} N.", '',
+         '## Impact (reported, not gated; simulation time unless noted)', '',
+         impact_table(rep.get('impact') or {}, ((rep.get('t04_context') or {}).get('impact')) or {},
+                      (rep.get('t04_context') or {}).get('rtf_ft_stamps')), '',
          '## WO estimate vs F/T (same window, wall clock)', '',
          f"- WO efx median {_f(wo.get('efx_median_N'), '{:+.3f}')} N, F/T median {_f(wo.get('ft_median_N'), '{:+.3f}')} N, "
          f"difference {_f(wo.get('diff_median_N'), '{:+.3f}')} N; means: difference {_f(wo.get('diff_mean_N'), '{:+.3f}')} N; "
