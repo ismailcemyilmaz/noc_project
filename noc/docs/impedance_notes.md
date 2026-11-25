@@ -255,8 +255,23 @@ it: maneuver stays the generator, and the nominal reference equals the t04 one b
   - fraction of idle samples where phynt has a position
   - distance from the last maneuver position, and drift while idle
 
-**Result: pending.** To be filled from the first `--check` with this code. Questions:
+**Result.** Source: `logs/noc/t05_baseline_check/check.json` → `phynt_af0_probe`, 2026-11-25, code `3355308`,
+host. RTF /stats 0.61–0.72. Probe: 0.3 m goto in 2 s; 225 reads at the loop period (≈ 20 ms), 101 of them during
+the motion [ÖLÇÜM].
 
-- Pure pass-through (best shift 0, error ~0)?
-- A delay or dynamics?
-- What phynt holds when maneuver is idle?
+| Question | Answer |
+|---|---|
+| Pure pass-through while maneuver moves? | **Yes.** Best shift between `phynt.desired` and `maneuver.desired` is 0 periods. Max position difference is 2.2 mm at shift 0, against 7.8 mm at shift 1 and 48 mm at shift 10 [HESAP]. The 2.2 mm comes from reading the two ports a few ms apart: `phynt.desired.ts` equals `maneuver.desired.ts` or is 3–5 ms later, with the corresponding position. No filter dynamics are visible. |
+| Delay | None beyond read timing: under one 20 ms period [HESAP]. |
+| What does phynt hold when maneuver is idle? | **Nothing.** After the motion, `phynt.desired` has no position in 100 % of the idle reads (0 / 124 valid). Its `ts` freezes at the same instant as maneuver's (…769.644) [ÖLÇÜM]. `phynt.get_reference` behaves the same way. With af = 0 phynt passes the empty idle reference through. |
+| phynt.log with af = 0 | Not written: `phynt.log_info` total stays 44 from `enable(af=0)` to `stop()` in the t05 flight; t04, AF on: 39 021 entries by the contact snapshot [ÖLÇÜM]. The WO keeps running: `external_wrench` valid and updating in 4400 / 4400 loop reads. |
+
+Consequences:
+
+- Option A (uavpos ← phynt/desired, af = 0) would have given uavpos the same empty reference while maneuver is
+  idle as a direct connection to maneuver. Holding the reference has to happen in our loop (`ManeuverHold`), as
+  now implemented.
+- With the AF on, phynt does hold the reference (06a flights). That is why the emergency path
+  `restore_06a_chain` turns the AF back on.
+- For the WO the flight script records the `external_wrench` port every loop period. The analysis uses it when
+  `phynt.log` is empty (`a05_impedance_baseline.wo_series`).

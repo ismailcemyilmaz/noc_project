@@ -380,6 +380,8 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, make_logge
                 criteria=cfg['raw'], scenario=cfg['scenario'], dt=DT, stale_s=STALE_S,
                 chain='maneuver -> ManeuverHold -> ConstantK -> ref shaping -> noc publisher -> uavpos.reference; '
                       'phynt WO only (af=0)',
+                wo_record='phynt.external_wrench port read every loop period (npz ext_wrench.*); phynt.log is not '
+                          'written with af=0 (05_impedance_baseline.md, WO section)',
                 abort_policy='software errors only (loop read/write error, monitoring read error of a non-pending '
                              'source, uav_input stale > stale_s, pending source not ready); Safety signals recorded, '
                              'never trip',

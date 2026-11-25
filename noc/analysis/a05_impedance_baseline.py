@@ -240,6 +240,159 @@ def goto_by_nominal(events, t_nom):
     return None
 
 
+WO_MIN_ROWS = 10
+LAG_MA_S = 0.2            # moving average applied to F/T and WO before the lag search
+LAG_MAX_S = 1.0
+SPAN_PRE_S, SPAN_POST_S = 2.0, 5.0     # lag span: [contact goto - 2 s, retreat goto + 5 s] (t04 definition)
+
+
+def wo_series(L, nz, window):
+    """WO efx with its time stamps. phynt.log when it covers the window; otherwise the
+    phynt.external_wrench port recorded by the flight script at 50 Hz (npz). With af = 0 phynt
+    stops writing phynt.log (t05: log_info total frozen at 44 entries after enable(af=0))."""
+    ph = L.get('phynt')
+    if ph is not None and ph.n:
+        m = (ph['ts'] >= window[0]) & (ph['ts'] <= window[1])
+        if m.sum() >= WO_MIN_ROWS:
+            return dict(ts=ph['ts'], efx=ph['efx'], source='phynt.log', n_log_rows=int(ph.n))
+    if nz is not None and 'ext_wrench.force' in nz:
+        ok = nz['ext_wrench.valid.force'] & np.isfinite(nz['ext_wrench.ts'])
+        t, f = nz['ext_wrench.ts'][ok], nz['ext_wrench.force'][ok, 0]
+        t, idx = np.unique(t, return_index=True)
+        return dict(ts=t, efx=f[idx], source='npz ext_wrench (phynt.external_wrench port, 50 Hz reads)',
+                    n_log_rows=int(ph.n) if ph is not None else 0)
+    return None
+
+
+def wo_vs_ft(S, wo, c2, ev_contact, ev_retreat):
+    if wo is None:
+        return dict(source=None, note='no WO data (phynt.log empty and no npz ext_wrench)')
+    a, b = c2['window_wall']
+    m = (wo['ts'] >= a) & (wo['ts'] <= b)
+    efx = wo['efx'][m]
+    out = dict(source=wo['source'], n_log_rows=wo['n_log_rows'], n=int(m.sum()),
+               note='signed: both negative when the wall pushes the robot in -x; window = C2 window on the wall clock')
+    if efx.size < 3:
+        return out
+    mw = (S['tw'] >= a) & (S['tw'] <= b)
+    grid = np.arange(a + MA_S, b - MA_S, 1 / GRID_HZ)
+    ft_g = np.interp(grid, S['tw'][mw], moving_average(S['tw'][mw], S['Fn'][mw], MA_S))
+    wo_g = np.interp(grid, wo['ts'][m], moving_average(wo['ts'][m], efx, MA_S))
+    out.update(efx_median_N=float(np.median(efx)), efx_mean_N=float(np.mean(efx)),
+               ft_median_N=c2['median'], ft_mean_N=c2['mean'],
+               diff_median_N=float(np.median(efx) - c2['median']), diff_mean_N=float(np.mean(efx) - c2['mean']),
+               rmse_ma_N=float(np.sqrt(np.mean((wo_g - ft_g) ** 2))))
+    if ev_contact and ev_retreat:
+        s0, s1 = ev_contact['wall_start'] - SPAN_PRE_S, ev_retreat['wall_start'] + SPAN_POST_S
+        g = np.arange(s0, s1, 1 / GRID_HZ)
+        ms = (S['tw'] >= s0 - 1) & (S['tw'] <= s1 + 1)
+        mo = (wo['ts'] >= s0 - 1) & (wo['ts'] <= s1 + 1)
+        if ms.sum() > 10 and mo.sum() > 10:
+            ft = np.interp(g, S['tw'][ms], moving_average(S['tw'][ms], S['Fn'][ms], LAG_MA_S))
+            woo = np.interp(g, wo['ts'][mo], moving_average(wo['ts'][mo], wo['efx'][mo], LAG_MA_S))
+            lag, corr = A4.lag_xcorr(g, ft, woo, LAG_MAX_S, GRID_HZ)
+            win = (g >= a) & (g <= b)
+            r_win, b_win = A4.shifted_rmse(g, ft, g, woo, lag, win)
+            r_span, b_span = A4.shifted_rmse(g, ft, g, woo, lag, np.ones_like(g, bool))
+            corr_curve = {}
+            for lg_ in (0.0, 0.2, 0.5, 0.8, 1.0):
+                kk = int(round(lg_ * GRID_HZ))
+                corr_curve[str(lg_)] = float(np.corrcoef(ft[:ft.size - kk], woo[kk:])[0, 1])
+            out['xcorr_by_lag_s'] = corr_curve
+            out['edges'] = edge_delays(S, wo, ev_contact['wall_start'], ev_retreat['wall_start'], c2['median'])
+            out.update(lag_s=float(lag), lag_corr=float(corr), lag_span_wall=[float(s0), float(s1)],
+                       rmse_lag_comp_window_N=r_win, bias_lag_comp_window_N=b_win,
+                       rmse_lag_comp_span_N=r_span, bias_lag_comp_span_N=b_span,
+                       lag_definition=f'cross-correlation of {LAG_MA_S} s moving averages on a {GRID_HZ:g} Hz wall '
+                                      f'grid, +/- {LAG_MAX_S} s; positive = WO lags F/T; WO sampled at 50 Hz '
+                                      '(resolution ~20 ms) when taken from the npz')
+    return out
+
+
+def edge_delays(S, wo, t_contact, t_retreat, F_ss, frac=0.5, win=8.0):
+    """Time (wall s) after the contact / retreat goto at which the 0.2 s moving average of F/T and
+    of WO crosses frac * F_ss. The release edge is the clean one; the onset of F/T is dominated by
+    the impact transient."""
+    out = {}
+    for name, t, x in (('ft', S['tw'], moving_average(S['tw'], S['Fn'], LAG_MA_S)),
+                       ('wo', wo['ts'], moving_average(wo['ts'], wo['efx'], LAG_MA_S))):
+        m = (t > t_contact) & (t < t_contact + win)
+        hit = np.flatnonzero(x[m] < frac * F_ss)
+        out[f'{name}_onset_s'] = float(t[m][hit[0]] - t_contact) if hit.size else None
+        m = (t > t_retreat) & (t < t_retreat + win)
+        hit = np.flatnonzero(x[m] > frac * F_ss)
+        out[f'{name}_release_s'] = float(t[m][hit[0]] - t_retreat) if hit.size else None
+    out['release_delay_wo_minus_ft_s'] = (None if None in (out['wo_release_s'], out['ft_release_s'])
+                                          else out['wo_release_s'] - out['ft_release_s'])
+    out['onset_delay_wo_minus_ft_s'] = (None if None in (out['wo_onset_s'], out['ft_onset_s'])
+                                        else out['wo_onset_s'] - out['ft_onset_s'])
+    out['definition'] = f'{frac:g} x F_ss crossing of {LAG_MA_S} s moving averages, wall clock'
+    return out
+
+
+PHASES = ('ground', 'takeoff', 'free', 'contact', 'contact hold', 'retreat', 'land')
+
+
+def phase_at(t_nom, scenario):
+    ph = 'ground'
+    for g in scenario.get('gotos', []):
+        if t_nom >= g['t']:
+            ph = g['role']
+    if ph == 'contact':
+        c = [g for g in scenario['gotos'] if g['role'] == 'contact'][0]
+        if t_nom >= c['t'] + c['args'][4]:
+            ph = 'contact hold'
+    return ph
+
+
+def long_intervals(nz, events, scenario, top=10, thr_ms=30.0):
+    """Loop periods > thr_ms: the top ones with time, phase and where the time went."""
+    if nz is None or 'loop.t_start_mono' not in nz:
+        return None
+    per = np.diff(nz['loop.t_start_mono']) * 1e3
+    io_ms = 1e3 * (nz['loop.read_pom_s'] + nz['loop.nominal_s'] + np.nan_to_num(nz['loop.write_s']))
+    mon = 1e3 * nz['read_s']
+    tw, tn = nz['t_wall'], nz['t_nominal']
+
+    def classify(k):
+        w0 = tw[k] - (mon[k] + io_ms[k]) / 1e3
+        w1 = w0 + per[k] / 1e3
+        evs = [e for e in events if w0 - 0.01 <= e['wall_start'] <= w1]
+        names = [e['name'] for e in evs]
+        if any(n == 'phynt.set_wo_zero' for n in names):
+            c = 'phynt.set_wo_zero (blocking activity call)'
+        elif any(n.startswith('window') and n.endswith('end') for n in names):
+            c = 'window end: live F/T statistics'
+        elif any(n.startswith('verify_chain') for n in names):
+            c = 'verify_chain + snapshot'
+        elif mon[k] > 20:
+            c = 'monitoring reads > 20 ms'
+        elif io_ms[k] > 20:
+            c = 'loop I/O > 20 ms'
+        elif any('goto' in n for n in names):
+            c = 'maneuver.goto call'
+        else:
+            c = 'outside the timed calls (F/T tail, recorder, sleep/scheduling)'
+        return c, [dict(name=e['name'], blocked_s=round(e.get('wall_end', e['wall_start']) - e['wall_start'], 3))
+                   for e in evs]
+    long_ = np.flatnonzero(per > thr_ms)
+    counts = {}
+    for k in long_:
+        c, _ = classify(k)
+        counts[c] = counts.get(c, 0) + 1
+    rows = []
+    for k in long_[np.argsort(-per[long_])][:top]:
+        c, evs = classify(k)
+        rows.append(dict(cycle=int(k), t_nominal=float(tn[k]), phase=phase_at(tn[k], scenario), interval_ms=float(per[k]),
+                         pom_ms=float(1e3 * nz['loop.read_pom_s'][k]), nominal_ms=float(1e3 * nz['loop.nominal_s'][k]),
+                         write_ms=float(1e3 * nz['loop.write_s'][k]), monitoring_ms=float(mon[k]),
+                         events=evs, dominant=c))
+    return dict(n_over=int(long_.size), threshold_ms=thr_ms, counts=counts, top=rows,
+                monitoring_ms=dict(median=float(np.median(mon)), p95=float(np.percentile(mon, 95))),
+                loop_io_ms=dict(median=float(np.median(io_ms)), p95=float(np.percentile(io_ms, 95))),
+                by_phase={p_: int(sum(1 for k in long_ if phase_at(tn[k], scenario) == p_)) for p_ in PHASES})
+
+
 def analyse(log_dir, crit):
     C, E, D, Pr = crit['criteria'], crit['experiment'], crit['definitions'], crit['prediction']
     with open(os.path.join(log_dir, 'meta.json')) as f:
@@ -304,22 +457,9 @@ def analyse(log_dir, crit):
 
     # reported, not gated
     rep = {}
-    if S and L.get('phynt') is not None and L['phynt'].n and 'window_wall' in c2:
-        a, b = c2['window_wall']
-        ph = L['phynt']
-        mp = (ph['ts'] >= a) & (ph['ts'] <= b)
-        efx = ph['efx'][mp]
-        mw = (S['tw'] >= a) & (S['tw'] <= b)
-        grid = np.arange(a + MA_S, b - MA_S, 1 / GRID_HZ)
-        ft_g = np.interp(grid, S['tw'][mw], moving_average(S['tw'][mw], S['Fn'][mw], MA_S))
-        wo_g = np.interp(grid, ph['ts'][mp], moving_average(ph['ts'][mp], efx, MA_S)) if mp.sum() > 2 else grid * np.nan
-        rep['wo_vs_ft'] = dict(efx_median_N=float(np.median(efx)) if efx.size else None,
-                               efx_mean_N=float(np.mean(efx)) if efx.size else None,
-                               ft_median_N=c2['median'], ft_mean_N=c2['mean'],
-                               diff_median_N=float(np.median(efx) - c2['median']) if efx.size else None,
-                               diff_mean_N=float(np.mean(efx) - c2['mean']) if efx.size else None,
-                               rmse_ma_N=float(np.sqrt(np.nanmean((wo_g - ft_g) ** 2))) if grid.size else None,
-                               note='signed: both negative when the wall pushes the robot in -x')
+    if S and 'window_wall' in c2:
+        rep['wo_vs_ft'] = wo_vs_ft(S, wo_series(L, load_npz(log_dir), c2['window_wall']), c2,
+                                   ev_contact, ev_retreat)
     if W.get('CONTACT', (None, None))[1] and L.get('pom') is not None and L['pom'].n:
         a, b = W['CONTACT']
         pm = L['pom']
@@ -361,6 +501,7 @@ def analyse(log_dir, crit):
         rtf_ft = None
     rep['rtf'] = dict(rtf_logs.run_rtf(log_dir), ft_stamps_over_contact=rtf_ft)
     rep['loop'] = loop_stats(load_npz(log_dir))
+    rep['loop_long_intervals'] = long_intervals(load_npz(log_dir), events, sc)
     rtf_run = rtf_ft or ((rep['rtf'].get('from_logs') or {}).get('rtf'))
     if S and ev_contact and ev_retreat:
         rep['impact'] = impact(S, L.get('pom'), ev_contact['wall_start'], ev_retreat['wall_start'], rtf_run)
@@ -390,6 +531,103 @@ def loop_md(lp):
             f"write mean {_f(wm.get('mean'), '{:.2f}')} / p95 {_f(wm.get('p95'), '{:.2f}')} ms; nominal from a live "
             f"maneuver sample {100 * lp['nominal_live_frac']:.0f} % of the periods (rest: held); loop errors "
             f"{lp['n_loop_errors']}.")
+
+
+def summary_md(R):
+    """Turkish summary of the validation (data-driven; numbers from this run)."""
+    c2, rep = R['C2'], R['reported']
+    imp, pos, pv = rep.get('impact') or {}, rep.get('position') or {}, rep.get('prediction_variants') or {}
+    rt = rep.get('rtf') or {}
+    rec = rt.get('recorded') or {}
+    head = ('## Özet: temel impedance kontrolcüsü doğrulandı' if R['all_pass'] else
+            '## Özet: temel impedance kontrolcüsü bu koşuda doğrulanmadı')
+    d0 = pos.get('d0_mean_m')
+    seps = imp.get('separations')
+    L = [head, '',
+         f"Sabit kazançlı uavpos (Kpxy = 5, K = K̄, referans şekillendirme özdeşlik) duvarla kalıcı temasta [ÖLÇÜM: F/T]:",
+         '',
+         f"- **Kalıcı kuvvet:** son 10 s sim, 0.5 s MA medyanı **{_f(c2.get('F_ft'))} N**; öngörü Kpxy·d₀ = 5 × 0.184 = "
+         f"0.920 N, fark **{_f(None if c2.get('rel_err') is None else 100 * c2['rel_err'], '{:+.1f}')} %** "
+         f"(sınır ±15 %). Ortalama {_f(None if c2.get('mean') is None else abs(c2['mean']))} N.",
+         f"- **d₀:** ölçülen x_d − x = **{_f(d0, '{:.4f}')} ± {_f(pos.get('d0_std_m'), '{:.4f}')} m**; ön kayıtlı 0.184 m "
+         f"({_f(None if d0 is None else 100 * (d0 - 0.184) / 0.184, '{:+.1f}')} %). Kpxy·d₀(ölçülen) = "
+         f"{_f(pv.get('F_Kpxy_d0_measured_N'))} N [HESAP]; F/T ile fark "
+         f"{_f(None if (pv.get('F_Kpxy_d0_measured_N') is None or c2.get('F_ft') is None) else 100 * (c2['F_ft'] - pv['F_Kpxy_d0_measured_N']) / pv['F_Kpxy_d0_measured_N'], '{:+.1f}')} %.",
+         f"- **Temasın sürekliliği:** ilk darbeden geri çekilmeye kadar 0.25 s'den uzun darbesiz aralık "
+         f"{'yok' if seps == [] else (str(len(seps)) + ' adet') if seps is not None else '–'}; geri sekme "
+         f"{'yok' if imp.get('rebound') is False else 'var' if imp.get('rebound') else '–'}. Simüle temas sürekli bir "
+         f"kuvvet değil, darbe dizisi ({_f(imp.get('impulse_rate_hz'), '{:.1f}')} Hz sim, aralık medyanı "
+         f"{_f(imp.get('impulse_gap_median_s'))} s, en uzun {_f(imp.get('impulse_gap_max_s'))} s; 04b).",
+         f"- **RTF:** /stats başlangıç {_f((rec.get('start') or {}).get('window'))}, son "
+         f"{_f((rec.get('end') or {}).get('window'))}; temas sırasında F/T damgaları {_f(rt.get('ft_stamps_over_contact'))}. "
+         "Kalıcı kuvvet statik; RTF'den bağımsız.",
+         f"- **Bağlam (yalnız):** t04, admittance zinciri (AF K_x = 10, Kpxy = 5 ile seri): F/T {T04_CONTEXT_N} N."]
+    return '\n'.join(L)
+
+
+def wo_md(wo):
+    if not wo or wo.get('source') is None:
+        return f"no WO data: {(wo or {}).get('note', '–')}"
+    e = wo.get('edges') or {}
+    xc = wo.get('xcorr_by_lag_s') or {}
+    return '\n'.join([
+        f"- **Source:** {wo['source']}. phynt.log has {wo['n_log_rows']} rows: phynt stops writing its log once "
+        'af = 0 (log_info total frozen after phynt.enable(af=0)); the WO itself keeps running (external_wrench port '
+        'valid and updating).',
+        f"- **Level (C2 window, last 10 s sim of contact):** WO efx median {_f(wo.get('efx_median_N'), '{:+.3f}')} N, "
+        f"F/T median {_f(wo.get('ft_median_N'), '{:+.3f}')} N, difference WO − F/T {_f(wo.get('diff_median_N'), '{:+.3f}')} N "
+        f"(means: {_f(wo.get('diff_mean_N'), '{:+.3f}')} N); RMSE of the 0.5 s moving averages {_f(wo.get('rmse_ma_N'))} N "
+        f"(n = {wo.get('n')} WO samples).",
+        f"- **Delay (edges, wall clock):** 50 % of the steady force after the retreat goto: F/T {_f(e.get('ft_release_s'))} s, "
+        f"WO {_f(e.get('wo_release_s'))} s, **WO later by {_f(e.get('release_delay_wo_minus_ft_s'))} s**. At the onset: "
+        f"F/T {_f(e.get('ft_onset_s'))} s, WO {_f(e.get('wo_onset_s'))} s after the contact goto (F/T onset dominated "
+        'by the impact transient, so the release edge is the usable one).',
+        f"- **Cross-correlation** (0.2 s MAs, ±1 s): best lag {_f(wo.get('lag_s'), '{:.2f}')} s with r = "
+        f"{_f(wo.get('lag_corr'), '{:.2f}')}; the curve is flat (r at 0 / 0.2 / 0.5 / 0.8 / 1.0 s: "
+        + ' / '.join(_f(xc.get(k), '{:.2f}') for k in ('0.0', '0.2', '0.5', '0.8', '1.0')) +
+        f") and the lag-compensated RMSE ({_f(wo.get('rmse_lag_comp_window_N'))} N) is not smaller than the "
+        'uncompensated one: this lag is not reliable on the impulsive F/T signal.',
+        '- WO efx is an estimate, not a measurement (CLAUDE.md). WO gains K = 1 (06a set_wo_gains), i.e. a first-order '
+        'observer with ~1 s time constant on the wall clock, consistent with the release delay [KESTİRİM].'])
+
+
+def long_intervals_md(li):
+    if not li:
+        return 'no loop timing record'
+    L = [f"**Periods > {li['threshold_ms']:g} ms: {li['n_over']}.** Where the time went (all of them): "
+         + '; '.join(f'{k} {v}' for k, v in sorted(li['counts'].items(), key=lambda x: -x[1])) + '. By phase: '
+         + ', '.join(f'{k} {v}' for k, v in li['by_phase'].items() if v) + '. Monitoring reads (8 sources after the '
+         f"write) median {li['monitoring_ms']['median']:.1f} ms, p95 {li['monitoring_ms']['p95']:.1f} ms; loop I/O "
+         f"(pom + maneuver read + write) median {li['loop_io_ms']['median']:.1f} ms.", '',
+         '| # | t nominal [s] | phase | interval [ms] | pom / maneuver / write [ms] | monitoring [ms] | events in the cycle | where the time went |',
+         '|---|---|---|---|---|---|---|---|']
+    for n, r_ in enumerate(li['top'], 1):
+        ev = ', '.join(f"{e['name']} ({e['blocked_s']:.3f} s)" for e in r_['events']) or '–'
+        L.append(f"| {n} | {r_['t_nominal']:.2f} | {r_['phase']} | {r_['interval_ms']:.1f} | {r_['pom_ms']:.1f} / "
+                 f"{r_['nominal_ms']:.1f} / {r_['write_ms']:.1f} | {r_['monitoring_ms']:.1f} | {ev} | {r_['dominant']} |")
+    c = li['counts']
+    L += ['', '**Causes [KESTİRİM from the table] and proposed fixes (not applied):**', '']
+    if any('set_wo_zero' in k for k in c):
+        L.append('- `phynt.set_wo_zero(duration=2)` is an activity called without `ack`: the script blocks until it '
+                 'ends (~2.5 s wall) and the loop writes nothing meanwhile; uavpos holds the last p_r. In t05 this '
+                 'happened in free hover with maneuver idle, so the reference would not have changed anyway. '
+                 'Fix: call it with `ack=True` and keep stepping the loop.')
+    if any('monitoring' in k for k in c):
+        L.append(f"- Monitoring reads: 8 genomix round trips per cycle after the write (median "
+                 f"{li['monitoring_ms']['median']:.1f} ms, p95 {li['monitoring_ms']['p95']:.1f} ms); they cause most "
+                 'overruns. Fix: read only uav_input and ext_wrench every cycle and the others (phynt_ref, phynt_des, '
+                 'wrench_meas, uavpos_ref, rotor_meas) at ~10 Hz, or move all monitoring reads to a background thread. '
+                 'The loop I/O itself (pom + maneuver + write) stays the critical path.')
+    if any('window end' in k for k in c):
+        L.append('- Window ends: the live F/T statistics convert the whole F/T tail to arrays. Fix: drop the live '
+                 'statistics (the analysis computes them offline) or compute them incrementally.')
+    if any('outside the timed calls' in k for k in c):
+        L.append('- Outside the timed calls: F/T tail polling/parsing, the recorder, prints and Python garbage '
+                 'collection with growing lists are not timed in this version. Fix: time each part of the cycle and '
+                 'log it; try gc.disable() during the loop with gc.collect() in hover.')
+    L.append('- The loop schedules on absolute targets, so after an overrun it catches up without sleeping; no '
+             'period is skipped, but p_r is updated late during the overrun.')
+    return '\n'.join(L)
 
 
 def impact_table(i5, i4, rtf4):
@@ -439,6 +677,7 @@ def report_md(R, info):
     weq = pv.get('wall_equilibrium', {})
     L = ['# 05: fixed-gain impedance baseline (t05_impedance_baseline)', '',
          f"Status: **{'PASS' if R['all_pass'] else 'FAIL'}** (pre-registered criteria)", '',
+         summary_md(R), '',
          f"- **Data:** `{R['inputs']['log_dir']}/`; flight code at git `{R['meta']['git_rev']}`, "
          f"run from `{R['meta']['where']}`, mode `{R['meta']['mode']}`.",
          f"- **Criteria:** `{info['path']}` (sha256 {info['sha256'][:12]}…, committed {info['committed']}). Not changed.",
@@ -473,10 +712,9 @@ def report_md(R, info):
                       (rep.get('t04_context') or {}).get('rtf_ft_stamps')), '',
          '## Impedance loop', '',
          loop_md(rep.get('loop')), '',
-         '## WO estimate vs F/T (same window, wall clock)', '',
-         f"- WO efx median {_f(wo.get('efx_median_N'), '{:+.3f}')} N, F/T median {_f(wo.get('ft_median_N'), '{:+.3f}')} N, "
-         f"difference {_f(wo.get('diff_median_N'), '{:+.3f}')} N; means: difference {_f(wo.get('diff_mean_N'), '{:+.3f}')} N; "
-         f"RMSE of the 0.5 s moving averages {_f(wo.get('rmse_ma_N'))} N.", '',
+         long_intervals_md(rep.get('loop_long_intervals')), '',
+         '## WO estimate vs F/T', '',
+         wo_md(wo), '',
          '## Position in contact (CONTACT window, wall clock)', '',
          f"- pom x: mean {_f(pos.get('x_mean'), '{:.4f}')}, std {_f(pos.get('x_std'), '{:.4f}')}, "
          f"range {_f(pos.get('x_min'), '{:.4f}')}–{_f(pos.get('x_max'), '{:.4f}')} m.",
@@ -533,7 +771,9 @@ def loop_stats(nz):
     """Impedance loop record (t05 with noc/control/impedance_loop.py): period, write time, K used."""
     if nz is None or 'loop.period_s' not in nz:
         return None
-    per = nz['loop.period_s'][np.isfinite(nz['loop.period_s'])] * 1e3
+    # element 0 = gap since the pre-flight step that wrote before the connection: not a loop period
+    p_ = nz['loop.period_s'][1:]
+    per = p_[np.isfinite(p_)] * 1e3
     wr = nz['loop.write_s'][np.isfinite(nz['loop.write_s'])] * 1e3
     K = np.unique(nz['loop.K'], axis=0)
     Kv = np.unique(nz['loop.K_v'], axis=0)

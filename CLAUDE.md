@@ -85,6 +85,9 @@
 - `maneuver.desired` has a position only while a motion runs: None before the first goto and again after
   every goto ends (t04: valid 26 % of the flight). A goto to the current pose produces nothing.
   Never connect a controller directly to it without a hold (`05_preflight_diagnosis.md`).
+- phynt with af = 0: `desired` is a pure pass-through of maneuver.desired (no lag, no hold: empty when maneuver
+  is idle) and phynt.log is NOT written (log_info frozen); the WO still publishes `external_wrench`
+  (impedance_notes.md §9). Record the WO from that port.
 - Neither the WO `external_wrench` nor uavpos `fx` is a contact-force measurement; both are estimates.
 
 ## Tests

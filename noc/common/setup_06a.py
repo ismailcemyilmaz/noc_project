@@ -191,6 +191,13 @@ IDLE_REFERENCE_NOTE = (
     'noc publisher written by noc/control/impedance_loop.py.')
 
 
+def _log_info(phynt):
+    try:
+        return phynt.log_info()
+    except Exception as e:      # recorded, never fatal
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
 def after_start(m, mode='admittance', reference_port=None, expected_pos=None, sleep=None, settle_s=0.3):
     """Call right after 06a start(). Admittance: no-op.
     Impedance: phynt AF off / WO on (06a start() enabled both; phynt stays connected to maneuver but
@@ -206,14 +213,18 @@ def after_start(m, mode='admittance', reference_port=None, expected_pos=None, sl
     sleep = time.sleep if sleep is None else sleep
     rep = {'mode': mode, 'reference_port': reference_port}
     try:
+        rep['phynt_log_info_before_af_off'] = _log_info(m.phynt)
         rep['phynt_enable'] = dict(sent={'wo': True, 'af': False},
                                    reply=repr(m.phynt.enable(enable={'wo': True, 'af': False}))[:200])
+        rep['phynt_log_note'] = ('phynt stops writing phynt.log once af = 0 (t05 2026-11-25: log_info total frozen); '
+                                 'the WO estimate is recorded from the external_wrench port by the flight script')
         if reference_port is None:
             raise ModeError('no reference_port: ' + IDLE_REFERENCE_NOTE, rep)
         ui0 = io.read_uavpos_uav_input(m.uavpos)[0]['ts']
         rep['connect_reply'] = repr(m.uavpos.connect_port({'local': 'reference', 'remote': reference_port}))[:200]
         sleep(settle_s)
         rep['verify'] = verify_chain(m, ui0, expected_pos)
+        rep['phynt_log_info_after_connect'] = _log_info(m.phynt)
     except ModeError:
         raise
     except Exception as e:

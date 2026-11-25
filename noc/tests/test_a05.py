@@ -133,6 +133,51 @@ class TestPreflightError(unittest.TestCase):
             shutil.rmtree(out, ignore_errors=True)
 
 
+class TestWoAndLoopTiming(unittest.TestCase):
+    def test_wo_series_falls_back_to_npz(self):
+        from types import SimpleNamespace
+        ph_empty = SimpleNamespace(n=0)
+        t = np.arange(0, 10, 0.02)
+        nz = {'ext_wrench.ts': np.r_[t, t[-1]], 'ext_wrench.force': np.c_[np.r_[-0.8 + 0 * t, -0.8], np.zeros(t.size + 1),
+                                                                         np.zeros(t.size + 1)],
+              'ext_wrench.valid.force': np.ones(t.size + 1, bool)}
+        w = A.wo_series({'phynt': ph_empty}, nz, (2.0, 8.0))
+        self.assertIn('npz', w['source'])
+        self.assertEqual(w['ts'].size, t.size)                     # duplicated stamp removed
+
+        class Log(dict):
+            n = 500
+        ph = Log(ts=np.linspace(0, 10, 500), efx=np.full(500, -0.7))
+        self.assertEqual(A.wo_series({'phynt': ph}, nz, (2.0, 8.0))['source'], 'phynt.log')
+        self.assertIsNone(A.wo_series({'phynt': ph_empty}, None, (2.0, 8.0)))
+
+    def test_edge_delay(self):
+        """WO = F/T delayed by 0.8 s: the release-edge delay recovers it."""
+        tw = np.arange(0, 40, 0.002)
+        F = np.where((tw >= 10) & (tw < 30), -1.0, 0.0)
+        S = dict(tw=tw, Fn=F)
+        tws = np.arange(0, 40, 0.02)
+        wo = dict(ts=tws, efx=np.where((tws >= 10.8) & (tws < 30.8), -1.0, 0.0))
+        e = A.edge_delays(S, wo, 9.0, 30.0, -1.0)
+        self.assertAlmostEqual(e['release_delay_wo_minus_ft_s'], 0.8, delta=0.03)
+        self.assertAlmostEqual(e['onset_delay_wo_minus_ft_s'], 0.8, delta=0.03)
+
+    def test_long_intervals_classification(self):
+        n = 200
+        t0 = np.arange(n) * 0.02
+        t0[101:] += 2.5                                           # one 2.5 s stall at cycle 100
+        nz = {'loop.t_start_mono': t0, 'loop.read_pom_s': np.full(n, 0.001), 'loop.nominal_s': np.full(n, 0.001),
+              'loop.write_s': np.full(n, 0.001), 'read_s': np.full(n, 0.005),
+              't_wall': 1000.0 + t0 + 0.008, 't_nominal': np.arange(n) * 0.02}
+        ev = [dict(name='phynt.set_wo_zero', wall_start=1000.0 + t0[100] + 0.009, wall_end=1000.0 + t0[100] + 2.5)]
+        sc = dict(gotos=[dict(t=0.0, role='free', args=[0, 0, 1, 0, 1])])
+        li = A.long_intervals(nz, ev, sc)
+        self.assertEqual(li['n_over'], 1)
+        self.assertEqual(li['top'][0]['cycle'], 100)
+        self.assertIn('set_wo_zero', li['top'][0]['dominant'])
+        self.assertEqual(li['top'][0]['phase'], 'free')
+
+
 class TestEndToEnd(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

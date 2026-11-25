@@ -81,6 +81,8 @@ class TestSetupModes(unittest.TestCase):
         self.assertTrue(rep['verify']['pos_equals_written'])
         self.assertTrue(rep['verify']['uav_input_advancing'])
         self.assertEqual(m.world.phynt_enable_calls, [{'wo': True, 'af': False}])
+        self.assertIn('phynt_log_info_before_af_off', rep)
+        self.assertIn('phynt_log_info_after_connect', rep)
 
 
 class _Base(unittest.TestCase):
@@ -147,6 +149,8 @@ class TestFlight(_Base):
         self.assertEqual(rtf_calls, ['container', 'container'])
         self.assertEqual(meta['policy']['name'], 'constant')
         self.assertIn('noc publisher', meta['chain'])
+        self.assertIn('external_wrench', meta['wo_record'])
+        self.assertTrue(np.all(self.npz()['ext_wrench.valid.force']))       # WO recorded every period
         self.assertEqual(mod.world.gain_calls, [])
         self.assertEqual(mod.world.af_calls, [])
         cfg = T.load_criteria()
