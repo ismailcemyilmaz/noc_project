@@ -165,6 +165,8 @@ offline from a model or logs. *gate*: result on criteria committed before the fl
 | 04b: tip separation from the wall | up to 2.3 mm | measured (log) | [`04b_impulse_origin.md`](noc/results/04b_impulse_origin.md) |
 | Force upper bound, `d0` = 0.184 m, `Kpxy` = 5 | 0.92 N | computed | [`README_summary.md`](noc/results/README_summary.md) |
 | `set_af_parameters` p95 | 6.01 ms (t02), 8.18 ms (t03) | measured (log) | [`README_summary.md`](noc/results/README_summary.md) |
+| 05a: uavpos `set_servo_gain` + `get_servo_parameters` p95, hover, from the host | 7.27 ms (write p95 5.39, read p95 4.33); Gate 1a passed | measured | [`05a_gain_probe.md`](noc/results/05a_gain_probe.md) |
+| 05a: new Kpxy active in the running servo | fitted Kpxy 5 / 6 / 5, residual ≈ 3e-7 N | measured (log) | [`05a_gain_probe.md`](noc/results/05a_gain_probe.md) |
 | Real-time factor | 0.68 over the t04 flight, 0.645 in contact | measured (log) | [`README_summary.md`](noc/results/README_summary.md) |
 
 ## Measurement rule

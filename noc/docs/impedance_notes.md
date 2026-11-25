@@ -44,6 +44,16 @@ The other gain-related uavpos attributes are `set_saturation(sat{x, v, ix})`, `s
 `t05a_gain_probe` (section 7) measures the open points by flight: whether the call works during hover,
 whether the value reads back, and whether the position jumps.
 
+**Measured in t05a** ([`05a_gain_probe.md`](../results/05a_gain_probe.md)). These are measurements, not
+documented behaviour:
+
+- `set_servo_gain` works while the servo runs. The servo did not stop.
+- Every read-back equalled the command.
+- The new gain is active in the servo within the set call, to within a few ms.
+- In hover, uavpos applies `f = m·a_d − Kpxy·e − Kvxy·e_v` for both x and y, with residual about 3e-7 N.
+- No position jump was resolved at the change.
+- Integrator reset is still open: Kixy = 0 in the test.
+
 ## 2. Kpxy: one gain for x and y. Effect on Formulation B
 
 **The doc has one gain `Kpxy` for both lateral axes, plus `Kpz`. It has no `Kpx` or `Kpy`.** The same holds for
