@@ -77,6 +77,7 @@ each session, because the bridge IP can change:
 
 ```bash
 docker cp tk3lab:/opt/openrobots/lib/python3.12/site-packages/genomix .venv/lib/python3.12/site-packages/
+sudo ln -s ~/noc-ws /shared-workspace     # once: 06a uses container paths; load_06a checks it on host runs
 export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Networks.bridge.IPAddress}}'):8080
 ```
 

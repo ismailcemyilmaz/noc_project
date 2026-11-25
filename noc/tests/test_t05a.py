@@ -83,12 +83,45 @@ class TestLoadHost(unittest.TestCase):
             f.write('import genomix\ng = genomix.connect()\nLOG_DIR = None\n')
         seen = []
         fake = types.SimpleNamespace(connect=lambda host='localhost:8080': seen.append(host) or host)
-        with mock.patch.dict(sys.modules, {'genomix': fake}), mock.patch.object(setup_06a, 'MODEL_06A', model):
+        with mock.patch.dict(sys.modules, {'genomix': fake}), mock.patch.object(setup_06a, 'MODEL_06A', model), \
+                mock.patch.object(setup_06a, 'check_container_ws', lambda: None):
             m = setup_06a.load_06a(tmp, '172.17.0.2:8080')
             self.assertEqual(m.g, '172.17.0.2:8080')
             setup_06a.load_06a(tmp)
         self.assertEqual(seen, ['172.17.0.2:8080', 'localhost:8080'])
         self.assertEqual(m.LOG_DIR, tmp)
+
+
+class TestContainerWs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = os.path.join(self.tmp, 'repo')
+        os.makedirs(self.repo)
+
+    def test_missing_path_suggests_symlink(self):
+        with self.assertRaises(setup_06a.HostPathError) as cm:
+            setup_06a.check_container_ws(os.path.join(self.tmp, 'sw'), self.repo)
+        self.assertIn(f'sudo ln -s {self.repo} ', str(cm.exception))
+
+    def test_symlink_to_repo_ok(self):
+        link = os.path.join(self.tmp, 'sw')
+        os.symlink(self.repo, link)
+        setup_06a.check_container_ws(link, self.repo)
+
+    def test_symlink_elsewhere_fails(self):
+        other = os.path.join(self.tmp, 'other')
+        os.makedirs(other)
+        link = os.path.join(self.tmp, 'sw')
+        os.symlink(other, link)
+        with self.assertRaises(setup_06a.HostPathError):
+            setup_06a.check_container_ws(link, self.repo)
+
+    def test_load_06a_host_checks_before_import(self):
+        with mock.patch.object(setup_06a, 'CONTAINER_WS', os.path.join(self.tmp, 'missing')):
+            with self.assertRaises(setup_06a.HostPathError) as cm:
+                setup_06a.load_06a(self.tmp, '172.17.0.2:8080')
+        self.assertIn('sudo ln -s', str(cm.exception))
 
 
 class TestFetchLogs(unittest.TestCase):

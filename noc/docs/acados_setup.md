@@ -124,6 +124,26 @@ export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Network
 .venv/bin/python -m noc.experiments.genomix_host_probe
 ```
 
+### Container paths on the host: `/shared-workspace` symlink
+
+06a uses container paths. At import, `model_hexa_fa.py:54` runs `os.makedirs` on
+`LOG_DIR = '/shared-workspace/logs/06a-physical-interaction/gazebo'`. On the host this fails unless the path
+exists. A symlink to the repo was created on the host on 2026-11-25:
+
+```bash
+sudo ln -s ~/noc-ws /shared-workspace      # once per host; /shared-workspace -> /home/<user>/noc-ws
+```
+
+The bind mount puts the same directory at `/shared-workspace` in the container, so a path written by 06a
+or by a component names the same file on both sides.
+
+When `host` is given, `setup_06a.load_06a(log_dir, host)` checks first that `/shared-workspace` exists and
+resolves to this repo (`check_container_ws`). Otherwise it raises `HostPathError` with the `ln` command
+above.
+
+Component logs are not covered by the symlink, because 06a `start()` writes them to the container's
+`/tmp`. Host runs copy them out with `docker cp` (`flight.fetch_container_logs`).
+
 ### Constraints of this path
 
 - **The bridge IP is not fixed.** It can change when the container is recreated. `GENOMIX_HOST` has no

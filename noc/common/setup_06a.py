@@ -34,14 +34,38 @@ class PortCheckError(RuntimeError):
     pass
 
 
+CONTAINER_WS = '/shared-workspace'   # 06a module-level LOG_DIR lives here (os.makedirs at import)
+
+
+class HostPathError(RuntimeError):
+    pass
+
+
+def check_container_ws(path=None, repo=None):
+    """Host runs: 06a creates '/shared-workspace/logs/...' at import, so that path must
+    exist on the host and resolve to this repo (symlink, noc/docs/acados_setup.md)."""
+    path = CONTAINER_WS if path is None else path
+    repo = REPO if repo is None else repo
+    fix = f'sudo ln -s {repo} {path}'
+    if not os.path.isdir(path):
+        raise HostPathError(f'{path} does not exist on this host; 06a writes its logs there at import.\n'
+                            f'Create the symlink once:\n  {fix}')
+    if os.path.realpath(path) != os.path.realpath(repo):
+        raise HostPathError(f'{path} resolves to {os.path.realpath(path)}, not to {repo}.\n'
+                            f'Point it at this repo:\n  sudo ln -sfn {repo} {path}')
+
+
 def load_06a(log_dir, host=None):
     """Import 06a (connects genomix, loads components) and redirect its LOG_DIR.
 
     host: genomixd address '<ip>:<port>' for runs from the host
     (noc/docs/acados_setup.md). 06a calls ``genomix.connect()`` with no argument
     (localhost:8080, correct inside the container); with ``host`` that call is
-    redirected for the duration of the import only. 06a is not modified.
+    redirected for the duration of the import only, and /shared-workspace must exist on
+    the host (check_container_ws). 06a is not modified.
     """
+    if host:
+        check_container_ws()
     import genomix
 
     spec = importlib.util.spec_from_file_location('model_hexa_fa', MODEL_06A)
