@@ -22,9 +22,10 @@ Modes (group decision: only impedance is used for comparisons):
       maneuver/desired -> uavpos.reference;  phynt WO only (enable wo=1, af=0).
       setup(m, 'impedance') checks Kixy == 0 (06a default gains are kept).
       after_start(m, 'impedance') must be called right after 06a start(), because
-      start() calls phynt.enable(wo=1, af=1) and starts uavpos.servo on phynt/desired.
-      It disables the AF, makes maneuver.desired valid (goto the current pose if it is
-      empty), reconnects uavpos.reference, and reads everything back.
+      start() calls phynt.enable(wo=1, af=1). It disables the AF, tries and logs the maneuver
+      initialisation, and currently REFUSES to reconnect uavpos.reference to maneuver/desired
+      (ModeError): maneuver.desired has no position while maneuver is idle
+      (IDLE_REFERENCE_NOTE, noc/results/05_preflight_diagnosis.md). Chain choice pending.
 """
 
 
@@ -124,7 +125,11 @@ GAINS_06A = {'Kpxy': 5.0, 'Kpz': 25.0, 'Kvxy': 7.0, 'Kvz': 18.0, 'Kixy': 0.0, 'K
 
 
 class ModeError(RuntimeError):
-    pass
+    """Raised by the impedance setup; .report holds everything logged up to the failure."""
+
+    def __init__(self, msg, report=None):
+        super().__init__(msg)
+        self.report = report or {}
 
 
 def check_gains(uavpos, expected=GAINS_06A):
@@ -165,46 +170,102 @@ def _servo_running(state):
     return 'servo' in repr(state)
 
 
-def after_start(m, mode='admittance', sleep=time.sleep, wait_s=3.0, settle_s=0.5):
-    """Call right after 06a start(). Admittance: no-op. Impedance: AF off, reference chain
-    maneuver/desired -> uavpos, everything read back. Raises ModeError when the uavpos servo
-    is not running, uav_input stops updating or Kixy != 0 afterwards."""
+def call_result(handle, timeout=5.0):
+    """genomix request sent with ack=True -> wait for completion and record status/result.
+    Never raises (the outcome is data for the log)."""
+    out = {'reply': repr(handle)[:200]}
+    try:
+        if hasattr(handle, 'wait'):
+            handle.wait(timeout=timeout)
+        out['status'] = repr(getattr(handle, 'status', None))[:200]
+        out['result'] = repr(getattr(handle, 'result', None))[:400]
+    except Exception as e:      # exception raised by the service (e.g. maneuver e_nostate) ends here
+        out['error'] = f'{type(e).__name__}: {e}'[:400]
+    return out
+
+
+IDLE_REFERENCE_NOTE = (
+    'maneuver publishes desired.pos only while a motion runs; at the end of every goto it publishes '
+    'a desired without pos and keeps it (t04 npz: man_des pos valid 26 % of the flight, ts frozen '
+    'between gotos; preflight before the first goto: pos None). uavpos would read a reference without '
+    'position during every hover and the whole contact hold. Its behaviour then is not documented '
+    '(uavpos README: servo throws e_input, condition not stated). uavpos is therefore NOT connected to '
+    'maneuver/desired; the chain choice is open (noc/results/05_preflight_diagnosis.md).')
+
+
+def after_start(m, mode='admittance', sleep=None, wait_s=3.0):
+    """Call right after 06a start(). Admittance: no-op.
+    Impedance: AF off / WO on (06a start() enabled both), then the maneuver initialisation is
+    tried and logged (set_current_state, then a goto to the current pose; every reply waited for
+    and recorded). Because maneuver.desired holds no position while maneuver is idle
+    (IDLE_REFERENCE_NOTE), uavpos.reference is NOT reconnected: a ModeError carrying the full
+    report is raised, so no flight starts. The chain left behind is logged:
+    uavpos.reference <- phynt/desired (06a wiring), phynt AF off, WO on."""
     if mode not in MODES:
         raise ValueError(f'mode {mode!r} not in {MODES}')
     if mode == 'admittance':
         return {'mode': mode, 'note': '06a chain unchanged'}
+    sleep = time.sleep if sleep is None else sleep
     rep = {'mode': mode}
-    # 1. AF off, WO on (06a start() enabled both)
-    rep['phynt_enable_reply'] = repr(m.phynt.enable(enable={'wo': True, 'af': False}))[:200]
-    rep['phynt_enable_sent'] = {'wo': True, 'af': False}
-    # 2. maneuver.desired must be valid before uavpos reads it (idle maneuver publishes pos None)
-    md = io.read_maneuver_desired(m.maneuver)
-    rep['maneuver_desired_before'] = _rb(md)
-    if not md[1]['pos']:
+    try:
+        rep['phynt_enable'] = dict(sent={'wo': True, 'af': False},
+                                   reply=repr(m.phynt.enable(enable={'wo': True, 'af': False}))[:200])
+        rep['maneuver_desired_after_start'] = _rb(io.read_maneuver_desired(m.maneuver))
+        # documented initialisation: set_current_state (activity, reads state), then goto
+        rep['set_current_state'] = call_result(m.maneuver.set_current_state(ack=True))
+        rep['maneuver_desired_after_set_current_state'] = _rb(io.read_maneuver_desired(m.maneuver))
         p = io.read_pom(m.pom)[0]['pos']
         args = (float(p[0]), float(p[1]), float(p[2]), 0, 1.0)
-        rep['hold_goto'] = dict(args=list(args), reply=repr(m.maneuver.goto(*args, ack=True))[:200])
-        t = 0.0
+        rep['ground_goto'] = dict(args=list(args), **call_result(m.maneuver.goto(*args, ack=True), timeout=wait_s))
+        seen, t = [], 0.0
         while t < wait_s:
+            md = _rb(io.read_maneuver_desired(m.maneuver))
+            seen.append(md['valid_pos'])
             sleep(0.1); t += 0.1
-            md = io.read_maneuver_desired(m.maneuver)
-            if md[1]['pos']:
-                break
-        rep['hold_goto']['waited_s'] = t
-    rep['maneuver_desired_after'] = _rb(md)
-    if not md[1]['pos']:
-        raise ModeError(f'maneuver.desired still has no position after {wait_s} s; uavpos not reconnected')
-    # 3. reconnect uavpos.reference (servo keeps running, as in t05b)
-    ui0 = io.read_uavpos_uav_input(m.uavpos)[0]['ts']
-    rep['connect_reply'] = repr(m.uavpos.connect_port({'local': 'reference', 'remote': REF_IMPEDANCE}))[:200]
-    rep['reference_source'] = REF_IMPEDANCE
-    sleep(settle_s)
-    rep['verify'] = verify_chain(m, ui0)
-    v = rep['verify']
-    if not v['uavpos_servo_running'] or not v['uav_input_advancing']:
-        raise ModeError(f'uavpos after reconnect: {v}')
-    print(f"[setup_06a] impedance chain: uavpos.reference <- {REF_IMPEDANCE}; phynt af off / wo on; "
-          f"source evidence {v['reference_source_evidence']}; gains {v['gains']['read_back']}", flush=True)
+        rep['maneuver_desired_after_ground_goto'] = dict(md, frac_valid_over_wait=float(sum(seen) / len(seen)),
+                                                          waited_s=t)
+        rep['chain_left'] = dict(uavpos_reference='phynt/desired (06a wiring, not reconnected)',
+                                 phynt={'af': False, 'wo': True}, verify=verify_chain(m))
+    except ModeError:
+        raise
+    except Exception as e:
+        rep['error'] = f'{type(e).__name__}: {e}'[:400]
+        raise ModeError(f'impedance initialisation failed: {rep["error"]}', rep) from e
+    rep['decision'] = IDLE_REFERENCE_NOTE
+    print(f"[setup_06a] impedance: set_current_state {rep['set_current_state']}; ground goto {rep['ground_goto']}; "
+          f"desired after goto {rep['maneuver_desired_after_ground_goto']}", flush=True)
+    raise ModeError('uavpos not connected to maneuver/desired: ' + IDLE_REFERENCE_NOTE, rep)
+
+
+def probe_idle_reference(m, duration=2.0, sleep=None, z_max=0.5):
+    """GROUND ONLY, opt-in (t05 --check --probe-idle-reference): what does uavpos do with an idle
+    maneuver/desired (no pos)? Connects uavpos.reference <- maneuver/desired for `duration` s,
+    samples genom_state / uav_input / get_reference at 10 Hz, then reconnects phynt/desired and
+    restarts uavpos.servo if it stopped. Refuses when the robot is not on the ground."""
+    sleep = time.sleep if sleep is None else sleep
+    z = float(io.read_pom(m.pom)[0]['pos'][2])
+    if not z < z_max:
+        raise ModeError(f'probe_idle_reference refused: pom z = {z:.3f} m >= {z_max} (ground only)')
+    rep = {'z': z, 'maneuver_desired': _rb(io.read_maneuver_desired(m.maneuver)), 'samples': []}
+    rep['connect'] = repr(m.uavpos.connect_port({'local': 'reference', 'remote': REF_IMPEDANCE}))[:200]
+    try:
+        t = 0.0
+        while t < duration:
+            ui = io.read_uavpos_uav_input(m.uavpos)[0]
+            rep['samples'].append(dict(t=t, servo=_servo_running(m.uavpos.genom_state()), uav_input_ts=ui['ts'],
+                                       thrust=[float(x) for x in ui['thrust']],
+                                       get_reference=_rb(read_uavpos_get_reference(m.uavpos))))
+            sleep(0.1); t += 0.1
+    finally:
+        rep['reconnect'] = repr(m.uavpos.connect_port({'local': 'reference', 'remote': REF_ADMITTANCE}))[:200]
+        if not _servo_running(m.uavpos.genom_state()):
+            rep['servo_restart'] = call_result(m.uavpos.servo(ack=True), timeout=1.0)
+        rep['after'] = verify_chain(m)
+    sm = rep['samples']
+    rep['summary'] = dict(servo_running_all=all(x['servo'] for x in sm),
+                          uav_input_advancing=len(sm) > 1 and sm[-1]['uav_input_ts'] > sm[0]['uav_input_ts'],
+                          get_reference_pos_valid=[x['get_reference']['valid_pos'] for x in sm][-1:])
+    print(f"[setup_06a] idle-reference probe: {rep['summary']}", flush=True)
     return rep
 
 

@@ -177,7 +177,7 @@ def _load(load, out_dir, host):
 
 # ---------------------------------------------------------------- check mode
 def run_check(load=setup_06a.load_06a, where='container', host=None, make_logger=make_ft_logger,
-              fetch_logs=flight.fetch_container_logs, read_rtf=rtf_mod.read_rtf):
+              fetch_logs=flight.fetch_container_logs, read_rtf=rtf_mod.read_rtf, probe_idle=False):
     os.makedirs(CHECK_DIR, exist_ok=True)
     cfg = load_criteria()
     res = dict(where=where, genomix_host=host, mode=MODE, rtf={'start': read_rtf(where)}, model=ft_log.model_info())
@@ -185,18 +185,25 @@ def run_check(load=setup_06a.load_06a, where='container', host=None, make_logger
     lg.start()
     m = _load(load, CHECK_DIR, host)
     comps, sources = components(m), sources_for(m.phynt)
-    bad, ft_ok, chain_ok = ['preflight not run'], False, False
+    bad, ft_ok, chain_ok = ['preflight not run'], None, False
     try:
         check_contact_x(m)
         res['setup_06a'] = setup_06a.setup(m, MODE)
         m.start()
-        res['after_start'] = setup_06a.after_start(m, MODE)
-        chain_ok = True
+        # F/T first: independent of the controller chain (an exception later must not hide it)
+        res['ft_stream'] = lg.wait_stream(FT_MIN_MSGS, FT_WAIT_S)
+        ft_ok = res['ft_stream']['ok']
+        try:
+            res['after_start'] = setup_06a.after_start(m, MODE)
+            chain_ok = True
+        except setup_06a.ModeError as e:
+            res['after_start'] = dict(e.report, refused=str(e))
+            print(f'[check] impedance chain refused: {e}', flush=True)
+            if probe_idle:
+                res['probe_idle_reference'] = setup_06a.probe_idle_reference(m)
         time.sleep(0.5 if PACE else 0.0)
         res['preflight'] = io.preflight(comps, sources)
         bad = classify_preflight(res['preflight'])
-        res['ft_stream'] = lg.wait_stream(FT_MIN_MSGS, FT_WAIT_S)
-        ft_ok = res['ft_stream']['ok']
         w1 = time.time(); time.sleep(CHECK_GROUND_S if PACE else 0.05)
         g = ft_window(lg, w1, time.time())
         res['ft_ground'] = g
@@ -217,12 +224,15 @@ def run_check(load=setup_06a.load_06a, where='container', host=None, make_logger
                 res['container_logs'] = fetch_logs(CHECK_DIR)
             res['rtf']['end'] = read_rtf(where)
             jdump(res, 'check.json', CHECK_DIR)
-    ok = not bad and ft_ok and chain_ok and 'error' not in res
-    v = (res.get('after_start') or {}).get('verify', {})
+    ok = not bad and ft_ok is True and chain_ok and 'error' not in res
+    fs = res.get('ft_stream') or {}
+    ft_txt = ('not checked (aborted before the stream check)' if ft_ok is None else
+              f'{"OK" if ft_ok else "FAILED"} ({fs.get("n")} msgs within {fs.get("waited_s", 0):.2f} s, '
+              f'need {fs.get("n_min")})')
+    a = res.get('after_start') or {}
     print(f'[check] where={where} mode={MODE}: non-pending reads {"OK" if not bad else "FAILED " + str(bad)}; '
-          f'F/T stream {"OK" if ft_ok else "FAILED"} ({lg.info.get("n_messages")} msgs); '
-          f'chain {"OK" if chain_ok else "FAILED"} (servo running {v.get("uavpos_servo_running")}, '
-          f'source evidence {v.get("reference_source_evidence")}); '
+          f'F/T stream {ft_txt}, {lg.info.get("n_messages")} msgs in total; '
+          f'impedance chain {"OK" if chain_ok else "REFUSED: " + str(a.get("refused", a.get("error")))[:160]}; '
           f'RTF start {res["rtf"]["start"].get("window")} end {res["rtf"]["end"].get("window")}', flush=True)
     return 0 if ok else 1
 
@@ -260,17 +270,24 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, make_logge
         check_contact_x(m)
         w0 = time.time(); meta['setup_06a'] = setup_06a.setup(m, MODE); ev('setup', -1.0, w0, time.time())
         w0 = time.time(); m.start(); ev('start', -1.0, w0, time.time())
-        w0 = time.time(); meta['after_start'] = setup_06a.after_start(m, MODE); ev('after_start', -1.0, w0, time.time())
-        meta['preflight'] = io.preflight(comps, sources)
-        bad = classify_preflight(meta['preflight'])
-        jdump(meta['preflight'], 'preflight.json', OUT_DIR)
-        if bad:
-            raise RuntimeError(f'preflight failed for non-pending sources {bad}; no takeoff')
         meta['ft_stream'] = lg.wait_stream(FT_MIN_MSGS, FT_WAIT_S)
         print(f'[ft] stream check: {meta["ft_stream"]}', flush=True)
         if not meta['ft_stream']['ok']:
             raise RuntimeError(f'F/T stream: {meta["ft_stream"]["n"]} msgs < {FT_MIN_MSGS} within {FT_WAIT_S} s '
                                f'(logger exit {meta["ft_stream"]["logger_exit"]}); no takeoff')
+        w0 = time.time()
+        try:
+            meta['after_start'] = setup_06a.after_start(m, MODE)
+        except setup_06a.ModeError as e:
+            meta['after_start'] = dict(e.report, refused=str(e))
+            raise RuntimeError(f'impedance chain refused, no takeoff: {e}') from e
+        finally:
+            ev('after_start', -1.0, w0, time.time())
+        meta['preflight'] = io.preflight(comps, sources)
+        bad = classify_preflight(meta['preflight'])
+        jdump(meta['preflight'], 'preflight.json', OUT_DIR)
+        if bad:
+            raise RuntimeError(f'preflight failed for non-pending sources {bad}; no takeoff')
         pend.seed(meta['preflight'])
         snaps['after_start'] = snapshot(m, 'after_start', 0.0)
 
@@ -439,6 +456,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--check', action='store_true', help='on the ground: impedance chain + preflight + F/T stream, no flight')
     ap.add_argument('--container', action='store_true', help='genomixd at localhost:8080 (inside the container)')
+    ap.add_argument('--probe-idle-reference', action='store_true',
+                    help='with --check, on the ground: connect uavpos to the idle maneuver/desired for 2 s, '
+                         'log what uavpos does, reconnect phynt/desired (opt-in)')
     a = ap.parse_args(argv)
     try:
         where, host = resolve_target(a.container)
@@ -446,7 +466,12 @@ def main(argv=None):
         print(e, file=sys.stderr)
         return 2
     print(f'[t05] where={where} genomix_host={host or "localhost:8080"} mode={MODE}', flush=True)
-    return (run_check if a.check else run_flight)(where=where, host=host)
+    if a.check:
+        return run_check(where=where, host=host, probe_idle=a.probe_idle_reference)
+    if a.probe_idle_reference:
+        print('--probe-idle-reference needs --check', file=sys.stderr)
+        return 2
+    return run_flight(where=where, host=host)
 
 
 if __name__ == '__main__':

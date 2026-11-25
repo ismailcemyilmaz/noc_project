@@ -494,10 +494,81 @@ def plot(path, R, S, L):
     plt.close(fig)
 
 
-def main(argv=None, out_dir=OUT_DIR, report=REPORT):
+NPZ_NAME = 't05_impedance_baseline.npz'
+CHECK_DIR = os.path.join(REPO, 'logs', 'noc', 't05_baseline_check')
+
+
+def n_samples(log_dir):
+    """Recorded 50 Hz cycles of the flight loop (0 when it never started)."""
+    p = os.path.join(log_dir, NPZ_NAME)
+    if not os.path.exists(p):
+        return 0
+    with np.load(p) as d:
+        return int(d['i'].size) if 'i' in d.files else 0
+
+
+def preflight_record(log_dir, info, check_dir=CHECK_DIR):
+    """No flight loop sample: nothing is evaluated against the criteria; the failure is recorded."""
+    with open(os.path.join(log_dir, 'meta.json')) as f:
+        meta = json.load(f)
+    chk = None
+    if check_dir and os.path.exists(os.path.join(check_dir, 'check.json')):
+        with open(os.path.join(check_dir, 'check.json')) as f:
+            chk = json.load(f)
+    a = meta.get('after_start') or {}
+    R = dict(status='PREFLIGHT_ERROR', criteria_evaluated=False, n_samples=0,
+             inputs=dict(log_dir=os.path.relpath(log_dir, REPO),
+                         sha256={f: sha256(os.path.join(log_dir, f)) for f in sorted(os.listdir(log_dir))
+                                 if os.path.isfile(os.path.join(log_dir, f))}),
+             git_rev=meta.get('git_rev'), where=meta.get('where'), mode=meta.get('mode'),
+             error_tail=(meta.get('error') or '').strip().splitlines()[-1:] or None,
+             after_start=a, ft_stream=meta.get('ft_stream'), rtf=meta.get('rtf'),
+             ft_logger={k: (meta.get('ft_logger') or {}).get(k) for k in ('n_messages', 'n_bad', 'alive_at_stop')},
+             check=None if chk is None else dict(error_tail=(chk.get('error') or '').strip().splitlines()[-1:] or None,
+                                                 ft_stream=chk.get('ft_stream'),
+                                                 n_ft_messages=(chk.get('ft_logger') or {}).get('n_messages')),
+             criteria=info)
+    return R
+
+
+def preflight_md(R):
+    rs = R.get('rtf') or {}
+    L = ['# 05: fixed-gain impedance baseline (t05_impedance_baseline)', '',
+         '**Status: pre-flight error. This is not a trial against the criteria.** The flight loop never ran '
+         '(0 samples): no takeoff, no contact, nothing evaluated. The criteria file was not changed.', '',
+         f"- **Data:** `{R['inputs']['log_dir']}/`; code at git `{R['git_rev']}`, run from `{R['where']}`, mode `{R['mode']}`.",
+         f"- **Criteria:** `{R['criteria']['path']}` (sha256 {R['criteria']['sha256'][:12]}…), not evaluated.",
+         f"- **Error:** `{(R['error_tail'] or ['–'])[0]}`",
+         f"- **F/T logger:** {R['ft_logger']['n_messages']} messages, {R['ft_logger']['n_bad']} bad lines; "
+         f"stream check: {R['ft_stream'] if R['ft_stream'] else 'not run (aborted before it)'}.",
+         f"- **RTF /stats:** start {(rs.get('start') or {}).get('window')}, end {(rs.get('end') or {}).get('window')}.",
+         '- **Reproduce:** `.venv/bin/python -m noc.analysis.a05_impedance_baseline` (detects 0 samples).']
+    if R.get('check'):
+        c = R['check']
+        L += [f"- **Ground check (`logs/noc/t05_baseline_check/`):** error `{(c['error_tail'] or ['–'])[0]}`; "
+              f"F/T stream check: {c['ft_stream'] if c['ft_stream'] else 'not run (aborted before it)'}; "
+              f"{c['n_ft_messages']} F/T messages recorded."]
+    a = R.get('after_start') or {}
+    if a:
+        L += ['', '## Impedance initialisation (logged by setup_06a.after_start)', '',
+              '```', json.dumps({k: a[k] for k in a if k != 'chain_left'}, indent=1, default=str)[:4000], '```']
+    L += ['', 'Diagnosis and next step: `noc/results/05_preflight_diagnosis.md`.']
+    return '\n'.join(L) + '\n'
+
+
+def main(argv=None, out_dir=OUT_DIR, report=REPORT, check_dir=CHECK_DIR):
     argv = sys.argv[1:] if argv is None else argv
     log_dir = argv[0] if argv else LOG_DIR
     crit, info = load_criteria()
+    if n_samples(log_dir) == 0:
+        R = preflight_record(log_dir, info, check_dir)
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, 'metrics.json'), 'w') as f:
+            json.dump(R, f, indent=1, default=float)
+        with open(report, 'w') as f:
+            f.write(preflight_md(R))
+        print(preflight_md(R))
+        return 2
     R, S, L = analyse(log_dir, crit)
     R['criteria'] = info
     os.makedirs(out_dir, exist_ok=True)

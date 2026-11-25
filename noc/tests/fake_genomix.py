@@ -59,7 +59,12 @@ class FakeWorld:
         self.des_valid_after_goto = False   # phynt.desired pos/att valid once a goto was sent
         self.ext_empty_until_goto = False   # phynt.external_wrench raises EMPTY_POSTER before the first goto
         # t05 hooks (impedance mode)
-        self.man_des_valid_after_goto = False   # maneuver.desired pos valid once a goto was sent
+        # maneuver (real behaviour, noc/results/05_preflight_diagnosis.md): desired.pos only while a
+        # motion runs; None before the first motion and after each one (ts frozen at the end).
+        self.motion_end = None                  # fake time at which the running motion ends
+        self.motion_target = None
+        self.motion_scale = 0.15                # fake s per nominal s (fake time ~ 3 ms per 20 ms cycle)
+        self.set_current_state_calls = 0
         self.phynt_enable_calls = []
         self.uavpos_servo_running = True        # test hook: genom_state without the servo activity
 
@@ -124,10 +129,29 @@ def make_module(world=None, rotor_measure_ok=True):
                       'force': f, 'force_cov': None,
                       'torque': {'x': 0, 'y': 0, 'z': 0} if valid else None, 'torque_cov': None}}
 
+    class Handle:
+        """genomix request handle (ack=True): wait(), status, result."""
+        def __init__(self, result=None):
+            self.status, self.result = 'done', ({} if result is None else result)
+
+        def wait(self, status=None, timeout=None):
+            return self
+
+        def __repr__(self):
+            return f'<fake request {self.status}>'
+
     def goto(x, y, z, yaw, dur, ack=False):
         w.gotos.append((x, y, z, yaw, dur, ack))
-        w.pos = np.array([x, y, max(z, 0.21)], float)
-        return 'ack-request' if ack else {}
+        target = np.array([x, y, max(z, 0.21)], float)
+        if np.linalg.norm(target - w.pos) > 1e-6:          # zero-length goto: nothing to execute
+            w.motion_end = w.t + dur * w.motion_scale
+            w.motion_target = target
+        w.pos = target
+        return Handle() if ack else {}
+
+    def set_current_state(ack=False):
+        w.set_current_state_calls += 1
+        return Handle() if ack else {}
 
     def set_af(mass, B, K, J):
         w.af_calls.append(dict(mass=mass, B=list(B), K=list(K), J=list(J)))
@@ -177,8 +201,8 @@ def make_module(world=None, rotor_measure_ok=True):
         return {}
 
     def man_desired():
-        if w.man_des_valid_after_goto and w.gotos:
-            x, y, z = w.gotos[-1][:3]
+        if w.motion_end is not None and w.t <= w.motion_end:
+            x, y, z = w.motion_target
             r = rb_state('desired', pos_none=False)
             r['desired']['pos'] = {'x': float(x), 'y': float(y), 'z': float(z)}
             r['desired']['att'] = {'qw': 1.0, 'qx': 0.0, 'qy': 0.0, 'qz': 0.0}
@@ -217,7 +241,7 @@ def make_module(world=None, rotor_measure_ok=True):
         world=w, connections=connections,
         pom=types.SimpleNamespace(frame=frame),
         phynt=phynt,
-        maneuver=types.SimpleNamespace(desired=man_desired, goto=goto),
+        maneuver=types.SimpleNamespace(desired=man_desired, goto=goto, set_current_state=set_current_state),
         uavatt=types.SimpleNamespace(
             wrench_measure=lambda: wrench('wrench_measure', True),
             connect_port=lambda d: connections.append(('uavatt', copy.deepcopy(d))) or {}),

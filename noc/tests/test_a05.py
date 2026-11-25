@@ -104,6 +104,35 @@ class TestImpact(unittest.TestCase):
         self.assertAlmostEqual(imp['settle_wall_s'], imp['settle_sim_s'] / rtf)
 
 
+class TestPreflightError(unittest.TestCase):
+    def test_zero_samples_not_evaluated(self):
+        d, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        try:
+            build(d)                                         # full synthetic logs ...
+            np.savez(os.path.join(d, A.NPZ_NAME), meta_json='{}')   # ... but the flight loop recorded 0 samples
+            with open(os.path.join(d, 'meta.json')) as f:
+                meta = json.load(f)
+            meta['error'] = 'Traceback ...\nRuntimeError: impedance chain refused, no takeoff: x'
+            meta['after_start'] = {'refused': 'x', 'ground_goto': {'status': "'done'"}}
+            with open(os.path.join(d, 'meta.json'), 'w') as f:
+                json.dump(meta, f)
+            rc = A.main([d], out_dir=out, report=os.path.join(out, 'r.md'), check_dir=None)
+            self.assertEqual(rc, 2)
+            with open(os.path.join(out, 'metrics.json')) as f:
+                R = json.load(f)
+            self.assertEqual(R['status'], 'PREFLIGHT_ERROR')
+            self.assertFalse(R['criteria_evaluated'])
+            self.assertNotIn('C2', R)
+            with open(os.path.join(out, 'r.md')) as f:
+                md = f.read()
+            self.assertIn('not a trial against the criteria', md)
+            self.assertNotIn('FAIL', md)
+            self.assertIn('ground_goto', md)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(out, ignore_errors=True)
+
+
 class TestEndToEnd(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -114,6 +143,7 @@ class TestEndToEnd(unittest.TestCase):
         shutil.rmtree(self.out, ignore_errors=True)
 
     def run_a(self):
+        np.savez(os.path.join(self.d, A.NPZ_NAME), i=np.arange(10))
         rc = A.main([self.d], out_dir=self.out, report=os.path.join(self.out, 'r.md'))
         with open(os.path.join(self.out, 'metrics.json')) as f:
             return rc, json.load(f)

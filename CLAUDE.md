@@ -46,8 +46,10 @@
   - `flight.Safety`.
   Redirect `LOG_DIR` to `logs/noc/<exp>/`; 06a `stop()` otherwise overwrites `logs/06a-*`.
 - Controller mode: `setup_06a.setup(m, mode)` with `'admittance'` (default, 06a chain) or `'impedance'`
-  (uavpos.reference <- maneuver/desired, phynt WO only, 06a gains, Kixy = 0 checked). Impedance needs
-  `setup_06a.after_start(m, 'impedance')` right after 06a `start()`, because `start()` re-enables the AF.
+  (phynt WO only, AF off, 06a gains, Kixy = 0 checked). Impedance needs `setup_06a.after_start(m,
+  'impedance')` right after 06a `start()`, because `start()` re-enables the AF. after_start currently
+  REFUSES to connect uavpos to maneuver/desired (idle desired has no pos); reference chain choice open
+  (`noc/results/05_preflight_diagnosis.md` §4).
   Template: `noc/tests/t05_impedance_baseline.py` (F/T logger in the container via `docker exec`).
   t05 has no safety layer on the contact: it aborts only on software errors (read/write error, stale
   uav_input, pending source); force and rotor signals are recorded, never trip. Approach = t04 approach.
@@ -80,6 +82,9 @@
   the WO and AF are inactive and phynt.log stays empty (`noc/results/00b_diagnosis.md`).
 - 06a `maneuver.goto` without `ack` blocks for the whole motion (2–5 s).
 - When idle, `maneuver.desired` has all fields None, and the phynt reference has pos None with vel 0.
+- `maneuver.desired` has a position only while a motion runs: None before the first goto and again after
+  every goto ends (t04: valid 26 % of the flight). A goto to the current pose produces nothing.
+  Never connect a controller directly to it without a hold (`05_preflight_diagnosis.md`).
 - Neither the WO `external_wrench` nor uavpos `fx` is a contact-force measurement; both are estimates.
 
 ## Tests

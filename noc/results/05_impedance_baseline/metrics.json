@@ -1,0 +1,79 @@
+{
+ "status": "PREFLIGHT_ERROR",
+ "criteria_evaluated": false,
+ "n_samples": 0,
+ "inputs": {
+  "log_dir": "logs/noc/t05_baseline",
+  "sha256": {
+   "events.json": "43bcb720d1cd13623a55623a8da44f76dd3dc8a488b87cbaa2cbbe13cc14fd24",
+   "ft.log": "f46b881c7112966a056403678387003fe23a03d8eb17036ebb190443bcbea962",
+   "maneuver.log": "cc344f763794733d9001b60bbc9d53c47c1798a87c0020016cb099538d13e808",
+   "meta.json": "bfd5696f7dacce9e888054e37f454dcbe44331eac6589fe8c0728b2cfad97910",
+   "opti.log": "9fe2f0b0ec836ed66195268893b33feae186ba3918dd8d72b0f60d426ef7c83c",
+   "phynt.log": "be175cb5452b28c37e6a36fe28c1ffc16aa9519e94f12f3f7edf5d7ab666b2ab",
+   "pom-measurements.log": "dee7b7ca71e5ff89ed9f719bb75b4d4fdb0be2363f161c859d9519e14508d992",
+   "pom.log": "8d0bbcbd56860560926e0f88c33f51761d4d0dffa2dcb6a3ee2850eda3299f03",
+   "rotorcraft.log": "05b17e5fe11c8feddd4ae51335755e9668b9efefe715e05a0c61426f6eb506e5",
+   "snapshots.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "t05_impedance_baseline.npz": "4c9458f3cbc4bf05529f6bb1d5b550071384a72a9bd269643a22c6aacaad953f",
+   "uavatt.log": "9f5685ba4665734c6bf58981dfcbf34ab09def477087b703433bf70f99efe844",
+   "uavpos.log": "426b190b457b1fefb464541526898893a99e28b84af2747222212207c6fa6ee1"
+  }
+ },
+ "git_rev": "9740418225232e186dd759531b8c617c986f8ae6",
+ "where": "host",
+ "mode": "impedance",
+ "error_tail": [
+  "noc.common.setup_06a.ModeError: maneuver.desired still has no position after 3.0 s; uavpos not reconnected"
+ ],
+ "after_start": {},
+ "ft_stream": null,
+ "rtf": {
+  "note": "Gazebo /stats at start and end (noc/common/rtf.py); recorded only. Controllers run on the wall clock: dynamic results scale with RTF, static forces do not.",
+  "start": {
+   "where": "host",
+   "n_requested": 1000,
+   "wall_start": 1795641512.3073728,
+   "error": null,
+   "n": 1001,
+   "inst_mean": 0.9289343366478852,
+   "inst_min": 0.13967201240343338,
+   "inst_max": 1.2298141381892955,
+   "window": 0.8071642927570646,
+   "window_sim_s": 2.0,
+   "cumulative": 0.7513465735112695,
+   "wall_end": 1795641515.0879076
+  },
+  "end": {
+   "where": "host",
+   "n_requested": 1000,
+   "wall_start": 1795641525.9547975,
+   "error": null,
+   "n": 1000,
+   "inst_mean": 0.8414956847952513,
+   "inst_min": 0.16791613059441973,
+   "inst_max": 1.125557643464984,
+   "window": 0.720602812167625,
+   "window_sim_s": 1.9980000000000047,
+   "cumulative": 0.7436016093219894,
+   "wall_end": 1795641529.1268508
+  }
+ },
+ "ft_logger": {
+  "n_messages": 3157,
+  "n_bad": 0,
+  "alive_at_stop": true
+ },
+ "check": {
+  "error_tail": [
+   "noc.common.setup_06a.ModeError: maneuver.desired still has no position after 3.0 s; uavpos not reconnected"
+  ],
+  "ft_stream": null,
+  "n_ft_messages": 3048
+ },
+ "criteria": {
+  "path": "noc/config/t05_impedance_baseline_criteria.json",
+  "sha256": "156742fdffcc792c53715d35d4a405d7c4c9dc41f69393fb15304a3f64e7535e",
+  "committed": "ffa14d151ace74c52afa6f29c1bd6d68ab30c9e2 2026-11-25T21:47:44+01:00"
+ }
+}
