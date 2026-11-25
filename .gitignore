@@ -3,5 +3,6 @@ logs/
 __pycache__/
 *.pyc
 .bashrc_ismail-cem-yilmaz
-noc/docs/
+noc/docs/genom/
 noc/results/06a_baseline/
+build/

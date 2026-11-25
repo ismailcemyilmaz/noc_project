@@ -1,3 +1,5 @@
+casadi==3.8.2
 matplotlib==3.11.2
 numpy==2.5.4
 scipy==1.18.1
+# acados_template is not installed from PyPI: see README, "Host environment".

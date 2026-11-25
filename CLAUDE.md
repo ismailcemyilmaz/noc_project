@@ -7,6 +7,16 @@
   `gazebo/models/mrsim-tilthex`, `gazebo/worlds/hexa-fa-wall-world.world`. Lab assignment 06a is the baseline.
   Labs 01–05b were removed from the tree; read them with `git show b39a541:<path>`.
 
+## Group decisions (2026-11-25)
+- Only impedance mode is used. The admittance path stays in the repo but is not used for comparisons.
+- Stage 3 implements two separate formulations:
+  - A: linear MPC with a horizon; state K, input ΔK.
+  - B: multi-axis single-step QP; k = (K_x, K_y, K_z).
+- All optimization is done with acados.
+- Plan and gate dates: `noc/docs/roadmap_link.md`.
+- acados runs on the host and reaches genomixd in the container over the Docker bridge
+  (`noc/docs/acados_setup.md`). Check the env with `noc/common/acados_env.py` before building a solver.
+
 ## Paths
 - Host: `~/noc-ws`  ↔  container: `/shared-workspace` (same directory, bind-mounted).
 - New code goes under `noc/` (`noc/common/params.py` = single source of physical parameters).

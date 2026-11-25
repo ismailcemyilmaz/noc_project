@@ -58,6 +58,30 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s noc/tests -t .
 ```
 
+**acados (host).** All optimization uses acados on the host. `acados_template` is not installed from PyPI.
+It is an editable install from the acados source tree, at commit
+`dc6668f8538e49831f03a36ddf755de6e92d38ea` of <https://github.com/acados/acados>:
+
+```bash
+git clone https://github.com/acados/acados.git ~/acados && cd ~/acados
+git checkout dc6668f8538e49831f03a36ddf755de6e92d38ea && git submodule update --recursive --init
+mkdir -p build && cd build && cmake -DACADOS_WITH_QPOASES=ON .. && make -j4 install
+~/noc-ws/.venv/bin/pip install -e ~/acados/interfaces/acados_template
+export ACADOS_SOURCE_DIR=$HOME/acados
+export LD_LIBRARY_PATH=$HOME/acados/lib:$LD_LIBRARY_PATH
+cd ~/noc-ws && .venv/bin/python -m noc.common.acados_env      # fails with a list of what is missing
+```
+
+The genomix Python client, for closed loop from the host, is copied from the container. Set `GENOMIX_HOST`
+each session, because the bridge IP can change:
+
+```bash
+docker cp tk3lab:/opt/openrobots/lib/python3.12/site-packages/genomix .venv/lib/python3.12/site-packages/
+export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Networks.bridge.IPAddress}}'):8080
+```
+
+Details, verification results and the container fallback: [`noc/docs/acados_setup.md`](noc/docs/acados_setup.md).
+
 ## Running experiments
 
 **Which simulation script.** Both start the same components; only the world differs.
