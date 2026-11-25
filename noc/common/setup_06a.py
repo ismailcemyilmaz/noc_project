@@ -34,11 +34,25 @@ class PortCheckError(RuntimeError):
     pass
 
 
-def load_06a(log_dir):
-    """Import 06a (connects genomix, loads components) and redirect its LOG_DIR."""
+def load_06a(log_dir, host=None):
+    """Import 06a (connects genomix, loads components) and redirect its LOG_DIR.
+
+    host: genomixd address '<ip>:<port>' for runs from the host
+    (noc/docs/acados_setup.md). 06a calls ``genomix.connect()`` with no argument
+    (localhost:8080, correct inside the container); with ``host`` that call is
+    redirected for the duration of the import only. 06a is not modified.
+    """
+    import genomix
+
     spec = importlib.util.spec_from_file_location('model_hexa_fa', MODEL_06A)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    orig = genomix.connect
+    if host:
+        genomix.connect = lambda *a, **k: orig(host)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        genomix.connect = orig
     mod.LOG_DIR = log_dir  # 06a stop() copies component logs here
     return mod
 

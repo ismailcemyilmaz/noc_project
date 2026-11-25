@@ -1,0 +1,26 @@
+{
+ "_doc": "Pre-registered criteria for t05a_gain_probe (uavpos set_servo_gain during hover, no contact). Written and committed BEFORE the flight (2026-11-25). t05a reads the thresholds from this file. Do not edit after the flight. Background: noc/docs/impedance_notes.md.",
+ "experiment": {
+  "script": "noc/tests/t05a_gain_probe.py",
+  "logs": "logs/noc/t05a_gain_probe/",
+  "base_setup": "noc.common.setup_06a.setup (06a chain unchanged: uavpos.reference <- phynt/desired, AF on)"
+ },
+ "latency": {
+  "criterion": "p95 over the hover calls of (set_servo_gain round trip + get_servo_parameters round trip), each pair measured in the same 50 Hz cycle",
+  "p95_set_plus_get_ms_max": 10.0,
+  "rationale": "50 Hz cycle = 20 ms; at most 10 ms for gain I/O leaves at least 10 ms for the QP",
+  "calls_counted": "the 2 Kpxy changes (5->6, 6->5) and the N_REPEAT unchanged-value calls, all during hover",
+  "timer": "time.perf_counter around each genomix call, on the machine that runs the script (host or container: recorded in meta.where)",
+  "also_reported_not_gated": ["set mean/p95/max", "get mean/p95/max", "set+get mean/max"]
+ },
+ "readback": {
+  "criterion": "every get_servo_parameters read-back equals the commanded 6 gains",
+  "rtol": 1e-12,
+  "on_failure": "abort: retreat, land, stop()"
+ },
+ "position_jump": {
+  "gated": false,
+  "reported": "per Kpxy change at t_c (wall time of the set call): max |pom.pos - mean(pos over [t_c-2, t_c))| over [t_c-2, t_c) and over [t_c, t_c+3]; max per-sample |delta pos| in both windows (the post window includes the step from the last sample before t_c); the same for uav_input thrust_xy",
+  "note": "no pass/fail threshold was set; the numbers are reported as measured"
+ }
+}

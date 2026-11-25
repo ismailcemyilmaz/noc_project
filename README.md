@@ -88,13 +88,13 @@ Details, verification results and the container fallback: [`noc/docs/acados_setu
 
 | Script | World / model | Used by |
 |---|---|---|
-| [`simulation.sh`](src/06a-physical-interaction/simulation.sh) | `hexa-fa-wall-world`, `mrsim-tilthex`, no F/T sensor | t01, t02, t03 |
+| [`simulation.sh`](src/06a-physical-interaction/simulation.sh) | `hexa-fa-wall-world`, `mrsim-tilthex`, no F/T sensor | t01, t02, t03, t05a |
 | [`sim_noc.sh`](noc/experiments/sim_noc.sh) | `noc-wall-world`, `noc-tilthex`, F/T sensor on `/noc/ee_ft` | t04 |
 
 **Terminal 1**, in a noVNC desktop terminal. Then press **Play** in the Gazebo window.
 
 ```bash
-cd /shared-workspace/src/06a-physical-interaction && sh simulation.sh   # t01, t02, t03
+cd /shared-workspace/src/06a-physical-interaction && sh simulation.sh   # t01, t02, t03, t05a
 cd /shared-workspace && sh noc/experiments/sim_noc.sh                   # t04
 ```
 
@@ -108,6 +108,17 @@ python3 -m noc.tests.t01_af_on      --check && python3 -m noc.tests.t01_af_on
 python3 -m noc.tests.t02_live_k     --check && python3 -m noc.tests.t02_live_k
 python3 -m noc.tests.t03_k_ramp     --check && python3 -m noc.tests.t03_k_ramp
 python3 -m noc.tests.t04_ft_check   --check && python3 -m noc.tests.t04_ft_check
+python3 -m noc.tests.t05a_gain_probe --container --check && python3 -m noc.tests.t05a_gain_probe --container
+```
+
+`t05a_gain_probe` can also run **from the host** over the Docker bridge
+([`acados_setup.md`](noc/docs/acados_setup.md)). This replaces Terminal 2. Component logs are copied out
+with `docker cp`.
+
+```bash
+cd ~/noc-ws
+export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Networks.bridge.IPAddress}}'):8080
+.venv/bin/python -m noc.tests.t05a_gain_probe --check && .venv/bin/python -m noc.tests.t05a_gain_probe
 ```
 
 | Test | What it does | Logs (`logs/noc/`) | Analysis (`noc.analysis.`) | Output (`noc/results/`) |

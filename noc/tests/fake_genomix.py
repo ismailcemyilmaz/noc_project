@@ -38,6 +38,11 @@ class FakeWorld:
                    'J': [0.05, 0, 0, 0, 0.05, 0, 0, 0, 0.05],
                    'force': {'x': 0, 'y': 0, 'z': 0}, 'torque': {'x': 0, 'y': 0, 'z': 0}}
         self.af_calls = []
+        # uavpos servo gains as left by 06a setup() (noc/config/af_on_baseline.json)
+        self.servo_gain = {'Kpxy': 5.0, 'Kpz': 25.0, 'Kvxy': 7.0, 'Kvz': 18.0, 'Kixy': 0.0, 'Kiz': 1.0}
+        self.gain_calls = []
+        self.gain_ignore = False    # test hook: set_servo_gain silently keeps the old gains
+        self.gain_raise = None      # test hook: exception raised by set_servo_gain
         self.af_ignore_k = False   # test hook: set_af_parameters silently keeps the old K
         self.af_raise = None       # test hook: exception raised by set_af_parameters
         # t03 hooks (defaults keep the t01/t02 behaviour):
@@ -99,6 +104,18 @@ def make_module(world=None, rotor_measure_ok=True):
             w.af['K'] = [float(x) for x in K]
         return {}
 
+    def set_servo_gain(arg):
+        w.gain_calls.append(copy.deepcopy(arg))
+        if w.gain_raise is not None:
+            raise w.gain_raise
+        if not w.gain_ignore:
+            w.servo_gain = {k: float(v) for k, v in arg['gain'].items()}
+        return {}
+
+    def get_servo_parameters():
+        return {'servo': {'sat': {'x': 3.0, 'v': 3.0, 'ix': 0.5}, 'gain': copy.deepcopy(w.servo_gain),
+                          'emerg': {'descent': 0.1, 'dx': 277.8, 'dv': 277.8}}}
+
     phynt = types.SimpleNamespace(
         desired=phynt_desired, reference=_input_port, wrench_measure=_input_port,
         state=_input_port,
@@ -127,7 +144,8 @@ def make_module(world=None, rotor_measure_ok=True):
             connect_port=lambda d: connections.append(('uavatt', copy.deepcopy(d))) or {}),
         uavpos=types.SimpleNamespace(uav_input=lambda: {'uav_input': {
             'ts': _ts(w.t), 'intrinsic': 0, 'thrust': dict(zip('xyz', w.thrust.tolist())),
-            'att': None, 'avel': None, 'aacc': None}}),
+            'att': None, 'avel': None, 'aacc': None}},
+            set_servo_gain=set_servo_gain, get_servo_parameters=get_servo_parameters),
         rotorcraft=types.SimpleNamespace(**rc_attrs),
         waypoints=[(0.0, (0, 0, 1.0, 0, 5)), (0.1, (1.55, 0, 1.0, 0, 2))],
         BODY_X_CONTACT=1.55,

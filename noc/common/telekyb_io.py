@@ -168,6 +168,20 @@ def read_af_parameters(phynt):
     return out, valid
 
 
+SERVO_GAIN_FIELDS = ('Kpxy', 'Kpz', 'Kvxy', 'Kvz', 'Kixy', 'Kiz')
+
+
+def read_uavpos_servo_gain(uavpos):
+    """uavpos attribute service get_servo_parameters -> {'servo': {'gain': {Kpxy, Kpz, Kvxy, Kvz,
+    Kixy, Kiz}, 'sat': .., 'emerg': ..}} (uavpos README §get_servo_parameters; reply shape seen
+    live 2026-11-25). Returns the 6 gains as floats. Raises PortFormatError on a missing field."""
+    gain = unwrap(unwrap(uavpos.get_servo_parameters(), 'servo'), 'gain')
+    missing = [f for f in SERVO_GAIN_FIELDS if f not in gain]
+    if missing:
+        raise PortFormatError(f'servo.gain: missing {missing}, got {list(gain)}')
+    return {f: float(gain[f]) for f in SERVO_GAIN_FIELDS}
+
+
 def invalid_sample(fields):
     """All-NaN sample with every valid flag False (for a read that raised;
     the caller must record the exception text separately)."""

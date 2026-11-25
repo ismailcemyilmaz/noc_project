@@ -1,0 +1,146 @@
+# Impedance notes: uavpos, phynt and uavatt services
+
+Date: 2026-11-25.
+
+**Sources.** The generated GenoM3 docs in this repo. The copies under `<comp>/<comp>-genom3/` are byte-identical
+to these files.
+
+| Doc | Path | Version line |
+|---|---|---|
+| uavpos | [`noc/docs/genom/uavpos/README.adoc`](genom/uavpos/README.adoc) | 1.3 |
+| phynt | [`noc/docs/genom/phynt/README.adoc`](genom/phynt/README.adoc) | 1.2.1 |
+| uavatt | [`noc/docs/genom/uavatt/README.adoc`](genom/uavatt/README.adoc) | 1.2.1 |
+| maneuver | [`noc/docs/genom/maneuver/README.adoc`](genom/maneuver/README.adoc) | 2.1.1, for the `desired` port type |
+
+A reference such as "uavpos §set_servo_gain" points to that service's section in the doc.
+
+**Rule.** These docs are generated from the `.gen` files, so they give signatures and context: task,
+ports, `Interrupts`. They contain almost no behavioural text. **"Not in the doc"** means the doc does not
+answer the question. In that case the answer is not inferred from the code or guessed. A **live
+observation** is marked as such; those come from host reads on 2026-11-25, with no service writes.
+
+Values set by 06a `setup()` come from `src/06a-physical-interaction/model_hexa_fa.py` (line numbers given).
+
+---
+
+## 1. Gain service in uavpos
+
+| Question | Answer | Source |
+|---|---|---|
+| Name and signature | `set_servo_gain(struct ::uavpos::ids::servo_s::gain_s gain)`. The struct has 6 doubles: `Kpxy`, `Kpz`, `Kvxy`, `Kvz`, `Kixy`, `Kiz`. | uavpos §set_servo_gain |
+| Attribute or function? | **Attribute.** | uavpos §set_servo_gain, "(attribute)" |
+| Can it be called while the servo runs? | The doc lists no context and no `Interrupts` entry. It says nothing explicit about calling it during `servo`. | uavpos §set_servo_gain |
+| Does it stop the servo activity ("Interrupts")? | **No `Interrupts` entry is listed.** Compare `set_current_position`, `set_position`, `set_state` and `stop`, which all list `Interrupts servo`. Those do stop the servo, like nhfc `set_current_position` in the lab note. | uavpos §set_servo_gain vs. §set_current_position, §set_position, §set_state, §stop |
+| Does it reset the integrator or other state? | **Not in the doc.** | n/a |
+| When does a new gain take effect inside the running servo? | **Not in the doc.** | n/a |
+| Units of the gains, and world or body frame | **Not in the doc.** The struct only has field names. For x, the logs show N/m on `uav_input` (section 2). | uavpos §set_servo_gain; 00b Q4 |
+| Calling convention, observed live | `uavpos.set_servo_gain({'gain': {...6 fields...}})`, as in 06a (`model_hexa_fa.py:112`). The whole struct is passed. | 06a source |
+
+06a `setup()` sets `Kpxy=5, Kpz=25, Kvxy=7, Kvz=18, Kixy=0, Kiz=1` (`model_hexa_fa.py:112-116`).
+
+The other gain-related uavpos attributes are `set_saturation(sat{x, v, ix})`, `set_mass(mass)`, `set_xyradius(rxy)` and
+`set_emerg(...)`. None of them lists `Interrupts`.
+
+`t05a_gain_probe` (section 7) measures the open points by flight: whether the call works during hover,
+whether the value reads back, and whether the position jumps.
+
+## 2. Kpxy: one gain for x and y. Effect on Formulation B
+
+**The doc has one gain `Kpxy` for both lateral axes, plus `Kpz`. It has no `Kpx` or `Kpy`.** The same holds for
+`Kvxy` and `Kixy`. Sources: uavpos §set_servo_gain and §get_servo_parameters.
+
+For Stage 3 Formulation B, `k = (K_x, K_y, K_z)` therefore **cannot be applied through uavpos as three
+independent stiffnesses.** Through `set_servo_gain` the controller exposes two position stiffnesses,
+`(K_xy, K_z)`. Writing `K_x ≠ K_y` is not possible with this interface.
+
+The group decision must choose one of these:
+
+- **(a)** Reduce B to `k = (K_xy, K_z)`, with 2 variables.
+- **(b)** Keep 3 variables and add the equality constraint `K_x = K_y` in the QP. This is equivalent to (a).
+- **(c)** Find another actuation path for an independent `K_y`.
+
+phynt `set_af_parameters` has a per-axis `K[6]` (phynt §set_af_parameters). That is the admittance path,
+which the group decision excludes from comparisons.
+
+**Units.** The doc does not say whether `Kpxy` is in N/m or in (m/s²)/m. The logs answer it for the
+x axis: in steady contact, uavpos `uav_input.thrust.x = −Kpxy·e_x − Kvxy·e_vx` with a 2e-6 N residual and no
+mass factor (`noc/results/00b_diagnosis.md` Q4; `noc/config/af_on_baseline.json`). So on `uav_input` the
+gain acts as N/m for x. This is a measurement, not documented behaviour. It has not been checked for y or z.
+
+## 3. Reading the gains back
+
+`get_servo_parameters` is an **attribute** service. It returns `servo{ sat{x,v,ix}, gain{Kpxy,Kpz,Kvxy,Kvz,Kixy,Kiz},
+emerg{descent,dx,dv} }`. Source: uavpos §get_servo_parameters.
+
+Live observation, from a read-only host call:
+
+- The reply has the form `{'servo': {'sat': ..., 'gain': {...}, 'emerg': ...}}`.
+- With 06a setup not yet run, the gains were the component defaults: `Kpxy=14, Kpz=20, Kvxy=7, Kvz=10, Kixy=0, Kiz=0`.
+- **`emerg.dx` read back as 2.78e-4, not 0.05.** 2.78e-4 equals (0.05/3)², so the getter can return a
+  transformed internal value.
+- Whether gains read back unchanged is not in the doc. `t05a` checks it by comparing the read-back with the
+  value it commanded.
+
+## 4. Connecting uavpos.reference to maneuver/desired, and phynt as wrench observer only
+
+| Question | Answer | Source |
+|---|---|---|
+| Are the port types compatible? | **Yes, by type.** `uavpos.reference (in)` and `maneuver.desired (out)` are both `struct ::or_rigid_body::state`. | uavpos §reference, maneuver §desired |
+| Can the connection change while uavpos `servo` runs? | **Not in the doc.** | n/a |
+| Which reference fields does uavpos use? | **Not in the doc.** | n/a |
+| Current 06a wiring | `uavpos.reference ← phynt/desired` (`model_hexa_fa.py:121`) and `phynt.reference ← maneuver/desired` (`:173-175`). Admittance is in the loop. | 06a source |
+| Can phynt run only the wrench observer? | `enable(enable_s{wo, af})` turns the wrench observer and the admittance filter on separately, so `af=0, wo=1` can be commanded. What phynt then publishes on `desired` is **not in the doc.** | phynt §enable |
+| Does the observer need the phynt `servo` activity? | **Not in the doc.** The doc does say that task `main` (1 kHz) reads `state` and `wrench_measure` and updates `external_wrench`, while `servo` only reads `reference`. That fits an observer running outside `servo`, but the doc does not state it. | phynt §Tasks/main, §servo |
+| Inputs the observer needs | `phynt.state ← pom/frame/robot` and `phynt.wrench_measure ← uavatt/wrench_measure`. The 06a `setup()` makes both connections (`:169-172`). The second one also needs the uavatt `rotor_measure` fix (CLAUDE.md, 00b). | phynt §Tasks/main, 06a source |
+
+To be tested by flight, not part of t05a: connect `uavpos.reference ← maneuver/desired`, set
+`phynt.enable(wo=1, af=0)`, and check that `phynt.external_wrench` stays valid.
+
+## 5. set_xyradius: lateral force limit r_xy. This bounds the contact force
+
+| Question | Answer | Source |
+|---|---|---|
+| Definition | `set_xyradius(double rxy)`, attribute, documented as "Maximum lateral thrust (N)". It can be read back through `get_body_parameters → body{mass, rxy}`. | uavpos §set_xyradius, §get_body_parameters |
+| Value in setup_06a | **`rxy = 5.0` N.** `setup_06a.setup()` calls 06a `setup()` unchanged (`model_hexa_fa.py:110`). | 06a source, `noc/common/setup_06a.py` |
+| Body frame or world frame? | **Not in the doc.** The doc says only "lateral". | n/a |
+| Above r_xy: is the force clipped, or does the robot tilt? | **Not in the doc.** | n/a |
+| Component default | Live observation, before setup: `rxy = 0`, `mass = 1`. | live read |
+
+**Consequence for the contact-force bound.** If `rxy` clips the lateral thrust, the normal force uavpos
+can command against the wall (world x) is bounded by `rxy`, which is 5 N in 06a. That bound depends on two
+points the doc does not settle:
+
+1. **Clip or tilt.** If uavpos tilts instead of clipping, the bound does not hold as stated.
+2. **Frame.** If the limit is in the body frame, it equals the world-x bound only when roll and pitch are near 0.
+
+This 5 N is therefore a **candidate** upper bound, not a confirmed one. The existing computed bound is
+0.92 N at `Kpxy = 5`, `d0 = 0.184` m (README). That is far below 5 N, so the limit is not reached at
+today's operating point.
+
+`uav_input` carries both `thrust` (a 3-D force) and `att` (uavpos §uav_input). Whether `att` changes
+when the lateral demand saturates is not in the doc.
+
+## 6. uavatt: rotor velocity limits and saturation
+
+| Question | Answer | Source |
+|---|---|---|
+| Service | `set_wlimit(double wmin, double wmax)`, attribute: "Minimum/Maximum propeller velocity". Read back through `get_geom_parameters → body{…, wmin, wmax, thrust_min[3], thrust_max[3], …}`. | uavatt §set_wlimit, §get_geom_parameters |
+| Unit (Hz?) | **Not in the doc.** The doc gives no unit. `noc/common/params.py` calls them "Hz-like units". The `rotor_input.control` enum has `velocity` and `throttle` (uavatt §rotor_input) and does not fix the unit either. | n/a |
+| Value in setup_06a | **`wmin = 16`, `wmax = 100`** (`model_hexa_fa.py:129`). | 06a source |
+| How the wrench is scaled at the limit | **Not in the doc.** `get_servo_parameters` returns fields `ramp` and `scale` (uavatt §get_servo_parameters) with no description. `thrust_min[3]` and `thrust_max[3]` in `get_geom_parameters` are also undescribed. | n/a |
+
+For flights, `flight.SAFETY` trips at a rotor velocity above 98 or below 18 while flying.
+
+## 7. Flight test t05a_gain_probe
+
+[`noc/tests/t05a_gain_probe.py`](../tests/t05a_gain_probe.py) tests the open points of sections 1 and 3 during hover, with
+no contact. Its pre-registered criterion is in
+[`noc/config/t05a_gain_probe_criteria.json`](../config/t05a_gain_probe_criteria.json):
+
+- **p95 of a write plus its read-back is below 10 ms.** That leaves at least 10 ms for the QP in a 50 Hz (20 ms) cycle.
+
+The test also records whether each read-back matches the command, and the position and `uav_input`
+thrust around each change.
+
+The 06a chain is unchanged in t05a: `uavpos.reference ← phynt/desired`, with the AF on. The test measures the
+uavpos service, not the impedance-only wiring of section 4.

@@ -78,6 +78,26 @@ def snapshot(m, label, t_nom):
     return s
 
 
+# 06a start() makes the components log to these files in the CONTAINER /tmp; 06a stop()
+# copies them with shutil, which only works when the script runs in the container.
+COMPONENT_LOGS = ('rotorcraft.log', 'pom.log', 'pom-measurements.log', 'uavpos.log', 'uavatt.log',
+                  'maneuver.log', 'phynt.log', 'opti.log')
+
+
+def fetch_container_logs(out_dir, container='tk3lab', names=COMPONENT_LOGS, run=subprocess.run):
+    """Host runs: copy the component logs out of the container (docker cp, read-only for the
+    container). Returns {name: 'ok' | error text}; a failure is recorded, not raised."""
+    res = {}
+    for n in names:
+        try:
+            r = run(['docker', 'cp', f'{container}:/tmp/{n}', os.path.join(out_dir, n)],
+                    capture_output=True, text=True, timeout=60)
+            res[n] = 'ok' if r.returncode == 0 else (r.stderr.strip() or f'rc={r.returncode}')
+        except (OSError, subprocess.SubprocessError) as e:
+            res[n] = f'{type(e).__name__}: {e}'
+    return res
+
+
 # ---------------------------------------------------------------- components / sources
 def components(m):
     return {'pom': m.pom, 'phynt': m.phynt, 'maneuver': m.maneuver, 'uavatt': m.uavatt,
