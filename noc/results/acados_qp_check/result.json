@@ -6,7 +6,7 @@
    "lib_git_commit_hash": "dc6668f85",
    "source_head": "dc6668f8538e49831f03a36ddf755de6e92d38ea"
   },
-  "casadi_version": "3.8.2",
+  "casadi_version": "3.7.2",
   "acados_template_version": "0.5.1",
   "python": "3.12.3",
   "platform": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39"
@@ -67,7 +67,7 @@
     0.0,
     1.4157564010195756e-12
    ],
-   "time_tot_s": 0.000983,
+   "time_tot_s": 0.000957,
    "x": [
     [
      10.0,
@@ -293,7 +293,7 @@
     1.2363443602225743e-12,
     8.569145393266981e-11
    ],
-   "time_tot_s": 0.002559,
+   "time_tot_s": 0.002769,
    "x": [
     [
      10.0,

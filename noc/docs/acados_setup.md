@@ -16,7 +16,7 @@ The container fallback (section 4) is not needed. It is listed for the case wher
 | acados source | `~/acados`, origin `https://github.com/acados/acados.git` | `git remote -v` |
 | acados commit | `dc6668f8538e49831f03a36ddf755de6e92d38ea` (`v0.5.4-7-gdc6668f85`, 2026-05-18) | `git rev-parse HEAD`, `lib/git_commit_hash` |
 | `acados_template` | 0.5.1, editable install from `~/acados/interfaces/acados_template` | `pip show` |
-| casadi | 3.8.2 (pinned in `requirements.txt`) | `pip show` |
+| casadi | 3.7.2 (pinned in `requirements.txt`; the 3.7 series is the newest acados `dc6668f` tests) | `pip show` |
 | Tera renderer | `~/acados/bin/t_renderer` | file present |
 | Libraries | `libacados`, `libblasfeo`, `libhpipm`, `libqpOASES_e` | `~/acados/lib` |
 
@@ -50,7 +50,7 @@ Result: [`noc/results/acados_qp_check/result.json`](../results/acados_qp_check/r
 | status | 0 | 0 |
 | SQP / QP iterations | 1 / 13 | 1 / 55 |
 | cost | 3721.98205080757 | 3721.98205080763 |
-| `time_tot` (first solve) | 0.98 ms | 2.56 ms |
+| `time_tot` (first solve) | 0.96 ms | 2.77 ms |
 | KKT: max primal violation | 3.6e-15 | 1.2e-12 |
 | KKT: max stationarity residual (max \|∇J\| = 289) | 8.5e-14 | 1.0e-13 |
 
@@ -60,11 +60,13 @@ HPIPM against qpOASES: max |Δx| = 2.6e-12, max |Δu| = 2.6e-12, |Δcost| = 5.9e
 
 The solve times are single wall-clock measurements on this host, not benchmarks.
 
-Warnings seen, with no effect on this result:
+Warning seen, with no effect on this result:
 
-- `CasADi version 3.8.2 is not tested with acados yet.` acados `dc6668f` tests up to casadi 3.7. If a
-  later formulation misbehaves, check with casadi 3.7.x first.
 - `FULL_CONDENSING_QPOASES does not support one-sided constraints yet.` All bounds here are two-sided.
+
+casadi history: the first run used casadi 3.8.2. acados warned `CasADi version 3.8.2 is not tested with
+acados yet.` casadi is now pinned to 3.7.2. With 3.7.2 the warning is gone, and status, iteration counts,
+cost, solver agreement and KKT values are the same as with 3.8.2 to the printed precision.
 
 The generated C code goes to `build/acados_qp_check/`, which is gitignored. The problem is deterministic,
 so no seed is needed.
@@ -189,7 +191,7 @@ mkdir -p bin && cp ~/acados/bin/t_renderer bin/     # container has no copy; avo
 cd /shared-workspace/build/acados-ctr && mkdir -p build && cd build
 cmake -DACADOS_WITH_QPOASES=ON -DACADOS_PYTHON=ON .. && make -j4 install
 python3 -m venv --system-site-packages /shared-workspace/build/venv-ctr
-/shared-workspace/build/venv-ctr/bin/pip install casadi==3.8.2 -e /shared-workspace/build/acados-ctr/interfaces/acados_template
+/shared-workspace/build/venv-ctr/bin/pip install casadi==3.7.2 -e /shared-workspace/build/acados-ctr/interfaces/acados_template
 export ACADOS_SOURCE_DIR=/shared-workspace/build/acados-ctr
 export LD_LIBRARY_PATH=$ACADOS_SOURCE_DIR/lib:$LD_LIBRARY_PATH
 /shared-workspace/build/venv-ctr/bin/python -m noc.control.acados_qp_check
