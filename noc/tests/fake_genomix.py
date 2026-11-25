@@ -43,6 +43,16 @@ class FakeWorld:
         self.gain_calls = []
         self.gain_ignore = False    # test hook: set_servo_gain silently keeps the old gains
         self.gain_raise = None      # test hook: exception raised by set_servo_gain
+        # t05b hooks
+        self.vel = np.zeros(3)
+        self.physics = False
+        self.ref = None
+        self.dt_cycle = 0.02        # simulated time per reference write (one 50 Hz period)
+        self.mass = 2.72
+        self.uavpos_connections = []
+        self.state_calls = 0
+        self.pub_writes = 0
+        self.write_raise = None     # test hook: exception raised by a reference write
         self.af_ignore_k = False   # test hook: set_af_parameters silently keeps the old K
         self.af_raise = None       # test hook: exception raised by set_af_parameters
         # t03 hooks (defaults keep the t01/t02 behaviour):
@@ -50,8 +60,28 @@ class FakeWorld:
         self.ext_empty_until_goto = False   # phynt.external_wrench raises EMPTY_POSTER before the first goto
 
     def tick(self):
-        self.t += 0.001
+        if not self.physics:          # once the uavpos law is simulated, time advances there only
+            self.t += 0.001
         return self.t
+
+    # --- t05b: uavpos force law (05a) + rigid-body translation, 1 kHz sub-steps ------------
+    def integrate(self, p_r, v_r, a_r, dt_total=None, dt=0.001, g=9.81):
+        self.physics = True
+        self.ref = (np.asarray(p_r, float), np.asarray(v_r, float), np.asarray(a_r, float))
+        g_ = self.servo_gain
+        Kp = np.array([g_['Kpxy'], g_['Kpxy'], g_['Kpz']])
+        Kv = np.array([g_['Kvxy'], g_['Kvxy'], g_['Kvz']])
+        ez = np.array([0.0, 0.0, 1.0])
+        for _ in range(int(round((dt_total or self.dt_cycle) / dt))):
+            f = self.mass * self.ref[2] + Kp * (self.ref[0] - self.pos) + Kv * (self.ref[1] - self.vel) \
+                + self.mass * g * ez
+            self.vel = self.vel + (f / self.mass - g * ez) * dt
+            self.pos = self.pos + self.vel * dt
+            if self.pos[2] < 0.21:
+                self.pos[2] = 0.21
+                self.vel[2] = max(0.0, self.vel[2])
+            self.t += dt
+        self.thrust = f
 
 
 def make_module(world=None, rotor_measure_ok=True):
@@ -62,7 +92,7 @@ def make_module(world=None, rotor_measure_ok=True):
         return {'frame': {'ts': _ts(w.tick()), 'intrinsic': 0,
                           'pos': dict(zip('xyz', w.pos.tolist())),
                           'att': {'qw': 1.0, 'qx': 0.0, 'qy': 0.0, 'qz': 0.0},
-                          'vel': {'vx': 0.0, 'vy': 0.0, 'vz': 0.0},
+                          'vel': dict(zip(('vx', 'vy', 'vz'), w.vel.tolist())),
                           'avel': {'wx': 0.0, 'wy': 0.0, 'wz': 0.0},
                           'acc': {'ax': 0.0, 'ay': 0.0, 'az': 0.0}, 'aacc': None}}
 
@@ -116,6 +146,32 @@ def make_module(world=None, rotor_measure_ok=True):
         return {'servo': {'sat': {'x': 3.0, 'v': 3.0, 'ix': 0.5}, 'gain': copy.deepcopy(w.servo_gain),
                           'emerg': {'descent': 0.1, 'dx': 277.8, 'dv': 277.8}}}
 
+    def _v(d, keys):
+        return np.array([float(d[k]) for k in keys])
+
+    def _write(data):
+        if w.write_raise is not None:
+            raise w.write_raise
+        w.integrate(_v(data['pos'], 'xyz'), _v(data['vel'], ('vx', 'vy', 'vz')), _v(data['acc'], ('ax', 'ay', 'az')))
+
+    class Publisher:
+        name = 'genomix/uavpos/noc_ref'
+
+        def __call__(self, data):
+            w.pub_writes += 1
+            _write(data)
+
+    def set_state(**kw):
+        w.state_calls += 1
+        _write(kw)
+        return {}
+
+    def get_reference():
+        r = w.ref
+        pos = None if r is None else dict(zip('xyz', r[0].tolist()))
+        return {'reference': {'ts': _ts(w.t), 'intrinsic': 0, 'pos': pos, 'att': None, 'vel': None,
+                              'avel': None, 'acc': None, 'aacc': None, 'jerk': None, 'snap': None}}
+
     phynt = types.SimpleNamespace(
         desired=phynt_desired, reference=_input_port, wrench_measure=_input_port,
         state=_input_port,
@@ -145,7 +201,10 @@ def make_module(world=None, rotor_measure_ok=True):
         uavpos=types.SimpleNamespace(uav_input=lambda: {'uav_input': {
             'ts': _ts(w.t), 'intrinsic': 0, 'thrust': dict(zip('xyz', w.thrust.tolist())),
             'att': None, 'avel': None, 'aacc': None}},
-            set_servo_gain=set_servo_gain, get_servo_parameters=get_servo_parameters),
+            set_servo_gain=set_servo_gain, get_servo_parameters=get_servo_parameters,
+            reference=lambda path: Publisher(), set_state=set_state, get_reference=get_reference,
+            connect_port=lambda d: w.uavpos_connections.append(copy.deepcopy(d)) or {},
+            genom_state=lambda: {'genom_state': {'servo': 'fake'}}, servo=lambda ack=False: 'ack'),
         rotorcraft=types.SimpleNamespace(**rc_attrs),
         waypoints=[(0.0, (0, 0, 1.0, 0, 5)), (0.1, (1.55, 0, 1.0, 0, 2))],
         BODY_X_CONTACT=1.55,

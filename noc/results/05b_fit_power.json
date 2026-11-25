@@ -1,0 +1,59 @@
+{
+ "noise_source": "logs/noc/t05a_gain_probe/t05a_gain_probe.npz",
+ "noise_std_m": 0.015668897605561026,
+ "n_trials": 200,
+ "seed": 0,
+ "zeta": 0.5,
+ "tol": 0.2,
+ "label": "COMPUTED (simulated fits), not a measurement",
+ "cases": {
+  "0.2": {
+   "5.0": {
+    "single_fail": 0.185,
+    "single_ratio_std": 0.14798809425963444,
+    "mean_of_2_fail": 0.09,
+    "lateral_force_at_step_N": 1.0
+   },
+   "10.0": {
+    "single_fail": 0.275,
+    "single_ratio_std": 0.21106035820045324,
+    "mean_of_2_fail": 0.235,
+    "lateral_force_at_step_N": 2.0
+   },
+   "P_all_4_single_pass": 0.34913326562499997,
+   "P_both_mean_of_2_pass": 0.69615
+  },
+  "0.3": {
+   "5.0": {
+    "single_fail": 0.11,
+    "single_ratio_std": 0.11639755200885951,
+    "mean_of_2_fail": 0.01,
+    "lateral_force_at_step_N": 1.5
+   },
+   "10.0": {
+    "single_fail": 0.115,
+    "single_ratio_std": 0.13314775746272076,
+    "mean_of_2_fail": 0.07,
+    "lateral_force_at_step_N": 3.0
+   },
+   "P_all_4_single_pass": 0.6203925225000001,
+   "P_both_mean_of_2_pass": 0.9207
+  },
+  "0.4": {
+   "5.0": {
+    "single_fail": 0.02,
+    "single_ratio_std": 0.08709239149933819,
+    "mean_of_2_fail": 0.005,
+    "lateral_force_at_step_N": 2.0
+   },
+   "10.0": {
+    "single_fail": 0.035,
+    "single_ratio_std": 0.08558761946414438,
+    "mean_of_2_fail": 0.0,
+    "lateral_force_at_step_N": 4.0
+   },
+   "P_all_4_single_pass": 0.8943484899999999,
+   "P_both_mean_of_2_pass": 0.995
+  }
+ }
+}
