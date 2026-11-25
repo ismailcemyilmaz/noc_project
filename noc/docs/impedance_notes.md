@@ -154,3 +154,55 @@ thrust around each change.
 
 The 06a chain is unchanged in t05a: `uavpos.reference ← phynt/desired`, with the AF on. The test measures the
 uavpos service, not the impedance-only wiring of section 4.
+
+## 8. Writing the desired state to uavpos every control period (reference shaping)
+
+Context: reference shaping (CLAUDE.md, group decision 2026-11-25) needs a new `(p_r, v_r, a_r)` in uavpos
+every control period, for example at 50 Hz.
+
+### A. `uavpos.set_state` (service)
+
+| Question | Answer | Source |
+|---|---|---|
+| Signature | `set_state(pos, att, vel, avel, acc, aacc, jerk, snap)`, a **function**. All 8 are plain structs, **not optional**: `pos{x,y,z}`, `att{qw,qx,qy,qz}`, `vel{vx,vy,vz}`, `avel{wx,wy,wz}`, `acc{ax,ay,az}`, `aacc{awx,awy,awz}`, `jerk{jx,jy,jz}`, `snap{sx,sy,sz}`. Position, velocity and acceleration are all there, but every field must be sent. | uavpos §set_state; live `uavpos.set_state(args=True)` (2026-11-25; this returns metadata locally and sends no request) |
+| Does it stop the servo? | **Yes. `Interrupts servo`.** | uavpos §set_state |
+| After that, does uavpos track the written state? | **Not in the doc.** The doc says only "Set the desired state". Whether task `main` (1 kHz, updates `uav_input`) keeps controlling towards that state once `servo` has stopped is not documented. | uavpos §set_state, §Tasks/main |
+| Read back | `get_reference` (**function**) returns `reference` (`or_rigid_body::state`). Whether it returns the state written by `set_state` or the port is not in the doc. | uavpos §get_reference |
+| Timing | It is a request with a round trip, like `set_servo_gain`. genomix also has `send=True` and `oneway=True`, which return without waiting for completion. | genomix 1.2.1 `component.py` `__request` |
+
+### B. Publishing the `uavpos.reference` input port from Python (genomix publisher)
+
+| Question | Answer | Source |
+|---|---|---|
+| Mechanism | `pub = uavpos.reference('<name>')` opens a new port of the same type in genomixd (`server.pub(..., 'open', ...)`) and returns a `Publisher`. `pub(dict)` writes to the port; `pub.name` is the full port name. `uavpos.connect_port({'local': 'reference', 'remote': pub.name})` then makes uavpos read this port. | genomix 1.2.1 `component.py` `__partial_pub`/`__pub`, `server.py` `pub` (client source, **not the GenoM doc**) |
+| Does `servo` keep running? | The only thing documented about `servo` is that it "Reads port `reference`" and "Track[s] a desired position". Publishing involves no service call that interrupts it. | uavpos §servo |
+| Fields | `or_rigid_body::state`: `ts`, `intrinsic`, and the optional `pos`, `att`, `vel`, `avel`, `acc`, `aacc`, `jerk`, `snap`. In genomix, `None` encodes an unset optional. | uavpos §reference; genomix `pmt.py` |
+| Can the connection change while `servo` runs? Does `servo` check how old the reference is (`e_input`)? | **Not in the doc.** `servo` declares `throws e_input` but does not say when. Today `phynt` publishes the reference at 1 kHz; this path would publish at 50 Hz. | uavpos §servo |
+| Note on CLAUDE.md | "Input ports need a path argument" is genomix's **publisher** API. Calling `phynt.reference(path)` opens a port; it does not read one. | genomix `component.py` |
+
+### C. Through maneuver (not suitable)
+
+- `maneuver.waypoint(x, y, z, yaw, vx, vy, vz, wz, ax, ay, az, duration)` and `velocity(...)` both
+  go through the planner.
+- The planner runs in task `plan`. `exec` runs at 200 Hz and updates `desired`. The planner is bounded by
+  the velocity, acceleration, jerk and snap limits.
+- So the published `desired` is a **planned** trajectory, not the `p_r` that was written.
+- In 06a, phynt also sits between maneuver and uavpos (AF).
+
+Sources: maneuver §waypoint, §velocity, §Tasks.
+
+### D. `phynt.set_state` (not suitable)
+
+It interrupts phynt `servo`, and the AF stays between phynt and uavpos. That is the admittance path, which
+the group decision excludes. Source: phynt §set_state.
+
+### Choice for t05b
+
+- **B is the default** (`--path pub`). The uavpos `servo` is not interrupted, and the phynt AF leaves the
+  chain. This is the impedance-only wiring of §4.
+- **A is selectable** (`--path set_state`).
+- Neither path's open points are in the doc. Both are tested in `t05b --check` **on the ground** before
+  any flight:
+  - whether the written state reaches `get_reference`
+  - whether `uav_input` keeps updating
+  - the `genom_state` of uavpos

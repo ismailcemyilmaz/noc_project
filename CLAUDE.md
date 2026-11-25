@@ -13,6 +13,17 @@
   - A: linear MPC with a horizon; state K, input ΔK.
   - B: multi-axis single-step QP; k = (K_x, K_y, K_z).
 - All optimization is done with acados.
+- K_x, K_y, K_z are chosen separately. uavpos has only one Kpxy (`noc/docs/impedance_notes.md` §2), so
+  per-axis stiffness is applied by **reference shaping**:
+  - The uavpos gains stay fixed at (K̄_p, K̄_v).
+  - Every control period, with the measured p and v:
+    - `p_r = p + K̄_p⁻¹ K (p_d − p)`
+    - `v_r = v + K̄_v⁻¹ K_v (v_d − v)`
+    - `a_r = a_d`
+  - The uavpos law `f_d = m a_r + K̄_p(p_r − p) + K̄_v(v_r − v) + m g z_W` then becomes
+    `f_d = m a_d + K(p_d − p) + K_v(v_d − v) + m g z_W`.
+  - Implementation: `noc/common/ref_shaping.py`.
+  - How to write the reference: `impedance_notes.md` §8.
 - Plan and gate dates: `noc/docs/roadmap_link.md`.
 - acados runs on the host and reaches genomixd in the container over the Docker bridge
   (`noc/docs/acados_setup.md`). Check the env with `noc/common/acados_env.py` before building a solver.
