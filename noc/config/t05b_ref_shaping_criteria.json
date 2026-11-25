@@ -1,0 +1,53 @@
+{
+ "_doc": "Pre-registered criteria for t05b_ref_shaping_probe (per-axis stiffness by reference shaping, hover, no contact). Written and committed BEFORE the t05b implementation and flight (2026-11-25). t05b and its analysis read the thresholds from this file. Do not edit after the flight. Background: CLAUDE.md group decision, noc/common/ref_shaping.py, noc/docs/impedance_notes.md section 8.",
+ "experiment": {
+  "script": "noc/tests/t05b_ref_shaping_probe.py",
+  "logs": "logs/noc/t05b_ref_shaping/",
+  "run_from": "host (GENOMIX_HOST); --container also possible",
+  "write_path_default": "pub (genomix publisher on uavpos.reference; uavpos servo keeps running). Alternative: set_state.",
+  "uavpos_gains_fixed": {"Kpxy": 5.0, "Kpz": 25.0, "Kvxy": 7.0, "Kvz": 18.0, "Kixy": 0.0, "Kiz": 0.0},
+  "mass_kg": 2.72,
+  "mass_source": "noc/common/params.py MASS (= 06a MASS = uavpos/uavatt mass); the y-step model uses this value",
+  "control_rate_hz": 50
+ },
+ "shaping": {
+  "K_x": 5.0, "K_z": 25.0, "K_vx": 7.0, "K_vz": 18.0,
+  "K_y_sequence": [5.0, 10.0, 5.0],
+  "zeta_y": 0.5,
+  "K_vy_rule": "K_vy = 2 * zeta_y * sqrt(K_y * m), updated with K_y (5 -> 3.688, 10 -> 5.215)",
+  "note": "x and z use K = Kbar, so their reference is the desired state itself; only y is shaped"
+ },
+ "timeline_nominal_s": {
+  "takeoff_goto": [2.0, "maneuver.goto (0, 0, 1), 5 s, 06a chain"],
+  "switch_to_shaping": 12.0,
+  "y_steps": [[15.0, 0.2, 5.0], [25.0, 0.0, 5.0], [40.0, 0.2, 10.0], [50.0, 0.0, 10.0]],
+  "y_steps_format": "[t, new y_d (m), K_y during the step]",
+  "K_y_changes": [[35.0, 10.0], [60.0, 5.0]],
+  "landing": [65.0, "min-jerk z_d 1.0 -> 0.0 m over 6 s, K = Kbar"],
+  "stop": 75.0
+ },
+ "criteria": {
+  "no_abort": {
+   "criterion": "meta.abort is null and meta.error is null"
+  },
+  "loop_period": {
+   "criterion": "p95 of successive cycle-start intervals (t_mono) over the shaping phase (first write .. last write) < 25 ms",
+   "p95_ms_max": 25.0,
+   "also_reported_not_gated": ["mean, median, max period", "write round-trip mean/p95/max", "intervals > 30 ms", "missed slots: cycles that started more than one period late (late_s > 20 ms)"]
+  },
+  "natural_frequency": {
+   "criterion": "for EACH of the 4 y steps: |omega_n_fit / sqrt(K_y/m) - 1| <= 0.20",
+   "rel_tol": 0.20,
+   "data": "pom y position (50 Hz recorder, time = pom.ts) in [t_s, t_s + 8 s], t_s = host wall time of the first write with the new y_d",
+   "model": "y(t) = y0 + A * s(t - t_s - tau), s = unit step response of omega_n^2 / (s^2 + 2 zeta omega_n s + omega_n^2), s = 0 for t < t_s + tau",
+   "fit": "scipy.optimize.least_squares, free parameters y0, A, omega_n > 0, zeta in (0.05, 3), tau in [0, 0.2] s; initial guess omega_n = sqrt(K_y/m), zeta = zeta_y, A = step size, y0 = y_d before the step, tau = 0.04",
+   "also_reported_not_gated": ["fitted zeta vs zeta_y", "fitted A vs 0.2 m", "fit RMS residual", "overshoot"]
+  },
+  "x_unaffected_by_K_y": {
+   "criterion": "for EACH K_y change at t_c (35 s, 60 s): |mean(x over [t_c, t_c+5 s)) - mean(x over [t_c-5 s, t_c))| < 0.01 m",
+   "max_m": 0.01,
+   "data": "pom x position, 50 Hz recorder, wall-time windows from the change event",
+   "also_reported_not_gated": ["max |x - x_d| during each y step window [t_s, t_s+8 s] at K_y = 5 and K_y = 10"]
+  }
+ }
+}
