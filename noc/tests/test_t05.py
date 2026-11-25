@@ -186,7 +186,7 @@ class TestFlight(_Base):
 
         def ui():
             n['c'] += 1
-            if n['c'] == 1200:
+            if n['c'] == 400:                   # uav_input is read at 10 Hz (~880 calls per flight)
                 raise RuntimeError('genomix: connection reset')
             return orig()
         mod.uavpos.uav_input = ui

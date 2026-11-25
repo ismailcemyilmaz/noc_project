@@ -127,15 +127,19 @@ class ImpedanceLoop:
             res['error'] = res['error'] or f'nominal read: {type(e).__name__}: {e}'
         res['nominal_s'] = self.perf() - p1
         res.update(p_d=nom['p_d'], v_d=nom['v_d'], a_d=nom['a_d'], nominal_live=nom['live'])
+        p3 = self.perf()
         K, K_v = self.policy.update(t, dict(p=p, v=v, **nom))
+        res['policy_s'] = self.perf() - p3
         res.update(K=np.asarray(K, float), K_v=np.asarray(K_v, float))
         nan3 = np.full(3, np.nan)
-        res.update(p_r=nan3, v_r=nan3, a_r=nan3, write_s=np.nan)
+        res.update(p_r=nan3, v_r=nan3, a_r=nan3, write_s=np.nan, shaping_s=np.nan)
         if res['error'] is None and not (np.all(np.isfinite(p)) and np.all(np.isfinite(v))):
             res['error'] = f'pom invalid: {valid}'
         if res['error'] is None:
+            p4 = self.perf()
             p_r, v_r, a_r = shaped_reference(p, v, nom['p_d'], nom['v_d'], nom['a_d'], K, K_v,
                                              self.Kbar_p, self.Kbar_v)
+            res['shaping_s'] = self.perf() - p4
             res.update(p_r=p_r, v_r=v_r, a_r=a_r)
             p2 = self.perf()
             try:

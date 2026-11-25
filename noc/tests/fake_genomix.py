@@ -65,6 +65,7 @@ class FakeWorld:
         self.motion_target = None
         self.motion_scale = 0.15                # fake s per nominal s (fake time ~ 3 ms per 20 ms cycle)
         self.set_current_state_calls = 0
+        self.wo_zero_calls = []
         self.phynt_enable_calls = []
         self.uavpos_servo_running = True        # test hook: genom_state without the servo activity
 
@@ -239,7 +240,7 @@ def make_module(world=None, rotor_measure_ok=True):
         get_wo_parameters=lambda: {'wo': {'bias': [0] * 6}},
         get_body_parameters=lambda: {'body': {'mass': 2.72}},
         log_info=lambda: {'miss': 0, 'total': 0},
-        set_wo_zero=lambda duration=2.0: None,
+        set_wo_zero=lambda duration=2.0, ack=False: (w.wo_zero_calls.append((duration, ack)) or Handle()) if ack else w.wo_zero_calls.append((duration, ack)),
         enable=lambda enable: w.phynt_enable_calls.append(copy.deepcopy(enable)) or {})
     rc_attrs = dict(
         connect_port=lambda d: {})
