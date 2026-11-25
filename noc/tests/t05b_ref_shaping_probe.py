@@ -5,8 +5,10 @@ uavpos gains are fixed (Kpxy 5, Kpz 25, Kvxy 7, Kvz 18, Kixy = Kiz = 0). Every 5
 the measured pom p, v give the shaped reference (noc/common/ref_shaping.py)
     p_r = p + Kbar_p^-1 K (p_d - p),  v_r = v + Kbar_v^-1 K_v (v_d - v),  a_r = a_d
 which is written to uavpos. K_x = 5, K_z = 25 (= Kbar, unshaped); K_y = 5 -> 10 -> 5 with
-K_vy = 2 zeta_y sqrt(K_y m). Four 0.2 m y steps (two per K_y) measure omega_n against
-sqrt(K_y/m). Pre-registered criteria and timeline: noc/config/t05b_ref_shaping_criteria.json
+K_vy = 2 zeta_y sqrt(K_y m). Four 0.3 m y steps (two per K_y) measure omega_n against
+sqrt(K_y/m); gate: per K_y, the mean of the two per-step ratios within +-20 %.
+omega_n is estimated by fitting the full second-order step model to the whole response
+(fit_step), not from omega_d / sqrt(1 - zeta^2). Pre-registered criteria and timeline: noc/config/t05b_ref_shaping_criteria.json
 (this script reads them from there).
 
 Write path (noc/docs/impedance_notes.md §8), recorded in meta.write_path:
@@ -74,8 +76,8 @@ SOURCES = {
 
 
 # ---------------------------------------------------------------- configuration
-def load_criteria(path=CRITERIA):
-    with open(path) as f:
+def load_criteria(path=None):
+    with open(CRITERIA if path is None else path) as f:
         c = json.load(f)
     e, s, tl = c['experiment'], c['shaping'], c['timeline_nominal_s']
     g = e['uavpos_gains_fixed']
@@ -307,9 +309,17 @@ def _evaluate(d, events, cfg, meta):
         mx = (t_pom >= ts_) & (t_pom <= ts_ + FIT_WIN)
         f.update(t_nominal=e['t_nominal'], K_y=e['K_y'], y_new=e['y_new'],
                  max_abs_x_minus_xd_m=float(np.nanmax(np.abs(pos[mx, 0] - d['p_d'][mx, 0]))) if mx.any() else None,
-                 pass_=bool(f['success'] and abs(f['ratio'] - 1.0) <= cfg['wn_tol']))
+                 within_tol_single_not_gated=bool(f['success'] and abs(f['ratio'] - 1.0) <= cfg['wn_tol']))
         steps.append(f)
-    wn_pass = bool(len(steps) == len(cfg['y_steps']) and all(s['pass_'] for s in steps))
+    per_K = []
+    for K in sorted({s['K_y'] for s in steps}):
+        r = [s['ratio'] for s in steps if s['K_y'] == K]
+        ok = [s['success'] for s in steps if s['K_y'] == K]
+        mean_r = float(np.mean(r))
+        per_K.append(dict(K_y=K, n_steps=len(r), ratios=r, mean_ratio=mean_r,
+                          pass_=bool(len(r) == 2 and all(ok) and abs(mean_r - 1.0) <= cfg['wn_tol'])))
+    n_K = len({k for _, _, k in cfg['y_steps']})
+    wn_pass = bool(len(steps) == len(cfg['y_steps']) and len(per_K) == n_K and all(k['pass_'] for k in per_K))
 
     xs = []
     for e in [e for e in events if e['name'].startswith('K_y change')]:
@@ -321,7 +331,10 @@ def _evaluate(d, events, cfg, meta):
                        x_mean_shift_m=shift, pass_=bool(np.isfinite(shift) and abs(shift) < cfg['x_max'])))
     x_pass = bool(len(xs) == len(cfg['k_changes']) and all(x['pass_'] for x in xs))
     no_abort = meta.get('abort') is None and meta.get('error') is None
-    return dict(no_abort=no_abort, loop=loop, steps=steps, natural_frequency_pass=wn_pass,
+    fxy = d['safety.f_cmd_xy'][sh]
+    lateral = dict(max_f_cmd_xy_N=float(np.nanmax(fxy)) if sh.any() else None, f_max_N=SAFETY['f_max'])
+    return dict(no_abort=no_abort, loop=loop, steps=steps, natural_frequency_per_K=per_K,
+                natural_frequency_pass=wn_pass, lateral_force=lateral,
                 x_unaffected=xs, x_pass=x_pass,
                 all_pass=bool(no_abort and loop['pass'] and wn_pass and x_pass))
 

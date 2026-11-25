@@ -29,6 +29,8 @@ class TestConfigAndSchedule(unittest.TestCase):
         self.assertEqual(c['gains']['Kiz'], 0.0)
         self.assertAlmostEqual(c['mass'], MASS, places=12)
         self.assertEqual([k for _, _, k in c['y_steps']], [5.0, 5.0, 10.0, 10.0])
+        self.assertEqual([y for _, y, _ in c['y_steps']], [0.3, 0.0, 0.3, 0.0])
+        self.assertIn('change_log', c['raw'])
 
     def test_K_vy_rule(self):
         self.assertAlmostEqual(T.K_vy(5.0, self.cfg), 3.688, places=3)
@@ -40,7 +42,7 @@ class TestConfigAndSchedule(unittest.TestCase):
         np.testing.assert_array_equal(s['K'], [5.0, 5.0, 25.0])
         np.testing.assert_array_equal(s['p_d'], T.HOVER)
         s = T.schedule(16.0, c)
-        self.assertEqual(s['p_d'][1], 0.2)
+        self.assertEqual(s['p_d'][1], 0.3)
         s = T.schedule(41.0, c)
         self.assertEqual(s['K'][1], 10.0)
         self.assertEqual(s['K'][0], 5.0)
@@ -114,6 +116,13 @@ class TestDryRunFlight(_Base):
         ev = self.meta()['evaluation']
         self.assertTrue(ev['all_pass'], ev)
         self.assertEqual(len(ev['steps']), 4)
+        self.assertEqual([k['K_y'] for k in ev['natural_frequency_per_K']], [5.0, 10.0])
+        for k in ev['natural_frequency_per_K']:
+            self.assertEqual(k['n_steps'], 2)
+            self.assertAlmostEqual(k['mean_ratio'], float(np.mean(k['ratios'])))
+        # nominal 0.3 m step at K_y = 10 stays below the 3.5 N lateral-force abort
+        self.assertLess(ev['lateral_force']['max_f_cmd_xy_N'], T.SAFETY['f_max'])
+        self.assertGreater(ev['lateral_force']['max_f_cmd_xy_N'], 2.5)
         for s in ev['steps']:
             self.assertLess(abs(s['ratio'] - 1), 0.02)      # fake: sample-and-hold only
             self.assertLess(abs(s['zeta'] - 0.5), 0.02)
@@ -162,6 +171,32 @@ class TestDryRunFlight(_Base):
         self.assertIsNone(meta['restore'])
         self.assertLess(mod.world.pos[2], 0.22)              # landed by the writer
         self.assertFalse(meta['evaluation']['no_abort'])
+
+
+class TestLateralForceAbort(_Base):
+    """flight.Safety f_cmd check (|uav_input thrust_xy| > 3.5 N for 5 samples) must still trip
+    after the switch to reference shaping, and the writer must land the robot."""
+
+    def test_oversized_step_trips_and_lands(self):
+        with open(T.CRITERIA) as f:
+            c = json.load(f)
+        c['timeline_nominal_s']['y_steps'][2][1] = 0.5      # K_y = 10 step of 0.5 m -> 5 N demand
+        path = os.path.join(self.tmp, 'criteria.json')
+        with open(path, 'w') as f:
+            json.dump(c, f)
+        rc, mod = self.run_t05b(CRITERIA=path)
+        self.assertEqual(rc, 1)
+        meta = self.meta()
+        self.assertIsNotNone(meta['abort'])
+        self.assertTrue(any('uavpos |thrust_xy|' in r and '> 3.5' in r for r in meta['abort']['reasons']),
+                        meta['abort'])
+        self.assertGreaterEqual(meta['abort']['t_nominal'], 40.0)
+        self.assertLess(meta['abort']['t_nominal'], 40.2)   # within ~5 samples of the step
+        self.assertIsNone(meta['restore'])                   # landed by the writer, not the 06a chain
+        self.assertLess(mod.world.pos[2], 0.22)
+        self.assertFalse(meta['evaluation']['all_pass'])
+        with open(os.path.join(self.tmp, 'run', 'events.json')) as f:
+            self.assertTrue(any(e['name'].startswith('ABORT: land with shaped writer') for e in json.load(f)))
 
 
 class TestDryRunCheck(_Base):
