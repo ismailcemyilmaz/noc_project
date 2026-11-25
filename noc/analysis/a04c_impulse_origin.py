@@ -20,6 +20,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+from noc.analysis import rtf_logs
 from noc.analysis import a04_ft_check as a
 from noc.analysis.logs import read_dir
 from noc.common import params as P
@@ -260,6 +261,8 @@ def plot(S, D, out):
 def main(log_dir=a.LOG_DIR, out_dir=OUT):
     os.makedirs(out_dir, exist_ok=True)
     S, D = run(log_dir)
+    S['rtf'] = rtf_logs.run_rtf(log_dir)   # zeta / frequencies reported here (CLAUDE.md)
+    print(rtf_logs.fmt(S['rtf']), '; F/T stamps rtf_contact', S.get('rtf_contact'))
     with open(os.path.join(out_dir, 'metrics.json'), 'w') as f:
         json.dump(S, f, indent=1, default=float)
     plot(S, D, out_dir)

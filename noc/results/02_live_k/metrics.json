@@ -765,5 +765,19 @@
   "F_within_15pct": true,
   "run_complete": true,
   "passed": false
+ },
+ "rtf": {
+  "recorded": null,
+  "from_logs": {
+   "rtf": 0.8230593723276144,
+   "r2": 0.9297844904001499,
+   "n": 36783,
+   "window_wall": [
+    1793826664.061104,
+    1793826786.866188
+   ],
+   "method": "gyro rate vs d(optitrack angle)/dt_wall, pooled x/y/z, 0.1 s rates"
+  },
+  "note": "controllers on the wall clock; wall-clock omega_n ~ RTF*omega_n,sim, settling times ~ 1/RTF (05b_diagnosis \u00a73.5)"
  }
 }

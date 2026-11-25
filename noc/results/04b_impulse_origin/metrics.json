@@ -734,5 +734,19 @@
   },
   "nperseg": 512,
   "note": "Welch segments 12; chance level ~ 1/segments"
+ },
+ "rtf": {
+  "recorded": null,
+  "from_logs": {
+   "rtf": 0.6566292524145105,
+   "r2": 0.9352072021714,
+   "n": 22995,
+   "window_wall": [
+    1794227606.22298,
+    1794227683.072048
+   ],
+   "method": "gyro rate vs d(optitrack angle)/dt_wall, pooled x/y/z, 0.1 s rates"
+  },
+  "note": "controllers on the wall clock; wall-clock omega_n ~ RTF*omega_n,sim, settling times ~ 1/RTF (05b_diagnosis \u00a73.5)"
  }
 }

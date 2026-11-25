@@ -35,6 +35,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+from noc.analysis import rtf_logs
 from noc.analysis.logs import read_dir
 from noc.analysis.baseline_06a import stats, sha256
 
@@ -293,6 +294,8 @@ def plot(R, d, L, wins, out):
 def main(log_dir=LOG_DIR, out_dir=OUT_DIR):
     os.makedirs(out_dir, exist_ok=True)
     R, d, L, wins = analyse(log_dir)
+    R['rtf'] = rtf_logs.run_rtf(log_dir)   # settling times are wall-clock (CLAUDE.md)
+    print(rtf_logs.fmt(R['rtf']))
     with open(os.path.join(out_dir, 'metrics.json'), 'w') as f:
         json.dump(R, f, indent=1, default=float)
     plot(R, d, L, wins, out_dir)

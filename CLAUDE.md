@@ -49,6 +49,20 @@
 - genomix from Python: read only output ports and attribute services. Input ports such as
   `phynt.reference` need a path argument; use `noc/common/telekyb_io.py`.
 
+## Simulation time base (RTF)
+- Controllers (genom, 1 kHz) and pom run on the wall clock. Gazebo runs on its own sim clock and in
+  our flights ran slower than real time: RTF ≈ 0.69 in t05b (`noc/results/05b_diagnosis.md` §3.5).
+  RTF from the logs of other runs: t02 0.82, t03 0.74, t04 0.66 (F/T sim stamps: 0.645). Idle sim ≈ 0.97.
+- Static force results (contact force, steady errors) are not affected.
+- Dynamic results (ω_n, ζ, settling time, rates per second) are interpreted together with the run's RTF:
+  wall-clock ω_n ≈ RTF·√(K/m), ζ ≈ RTF·ζ_design, settling time ∝ 1/RTF.
+- Every flight script records `meta.rtf.start` / `meta.rtf.end` from Gazebo `/stats`
+  (`noc/common/rtf.read_rtf`, where = host|container). No threshold: record only.
+- Every analysis reporting a dynamic quantity adds `noc/analysis/rtf_logs.run_rtf(log_dir, ...)`
+  (recorded /stats + gyro↔optitrack estimate) next to it.
+- Manual check: `noc/experiments/rtf_check.sh [N]`. /stats comes every physics step (2 ms sim), so N = 20 ≈ 40 ms.
+- Do not use a host `gz` (ROS gz_tools_vendor): it is not on the container's gz-transport network and blocks.
+
 ## Known inconsistencies
 - Mass: 05b (`git show b39a541:src/05b-motion-control/model_hexa_fa.py`) uses 2.3 kg (base only); 06a uses 2.72 kg (base + 6 × 0.07 kg rotors).
 - Tip radius: SDF 0.04 m; plot_06a.py used 0.05 m (now fixed to 0.04).

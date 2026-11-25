@@ -19,6 +19,20 @@
  "status": "FAIL",
  "offline_equals_meta": true,
  "mismatches": [],
+ "rtf": {
+  "recorded": null,
+  "from_logs": {
+   "rtf": 0.6904578983092657,
+   "r2": 0.9431431778473643,
+   "n": 18834,
+   "window_wall": [
+    1795635682.1277294,
+    1795635745.1062024
+   ],
+   "method": "gyro rate vs d(optitrack angle)/dt_wall, pooled x/y/z, 0.1 s rates"
+  },
+  "note": "controllers on the wall clock; wall-clock omega_n ~ RTF*omega_n,sim, settling times ~ 1/RTF (05b_diagnosis \u00a73.5)"
+ },
  "evaluation": {
   "no_abort": true,
   "loop": {

@@ -4,6 +4,8 @@ criteria: `noc/config/t03_k_ramp_criteria.json` sha256 c09533c91472…, committe
 
 **Gate A2: PASSED**
 
+Settling times are on the wall clock. t03: RTF /stats: not recorded; RTF from logs 0.737 (R² 0.93); t02: RTF /stats: not recorded; RTF from logs 0.823 (R² 0.93).
+
 | criterion | result | value |
 |---|---|---|
 | C1 no abort / read error | ✅ | abort=False, error=False, read errors 0 (pending excluded: {}) |

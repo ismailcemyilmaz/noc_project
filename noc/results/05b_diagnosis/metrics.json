@@ -16,6 +16,20 @@
    "pom.log": "705b4cfceaa7568fdf9456e06dfbb0af9f61375330762671fc6d2c36e9b522b2"
   }
  },
+ "rtf": {
+  "recorded": null,
+  "from_logs": {
+   "rtf": 0.6904331794419645,
+   "r2": 0.9432202237962153,
+   "n": 15840,
+   "window_wall": [
+    1795635682.1277294,
+    1795635735.126033
+   ],
+   "method": "gyro rate vs d(optitrack angle)/dt_wall, pooled x/y/z, 0.1 s rates"
+  },
+  "note": "controllers on the wall clock; wall-clock omega_n ~ RTF*omega_n,sim, settling times ~ 1/RTF (05b_diagnosis \u00a73.5)"
+ },
  "1_force_law": {
   "per_K": {
    "5.0": {

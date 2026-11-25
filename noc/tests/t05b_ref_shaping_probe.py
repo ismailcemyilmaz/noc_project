@@ -45,6 +45,7 @@ import numpy as np
 
 from noc.common import acados_env
 from noc.common import flight
+from noc.common import rtf as rtf_mod
 from noc.common import setup_06a
 from noc.common import telekyb_io as io
 from noc.common.flight import SAFETY, Safety, components, jdump, git_rev, make_ev, retreat
@@ -396,7 +397,7 @@ def run_check(load=setup_06a.load_06a, where='container', host=None, path='pub',
 
 # ---------------------------------------------------------------- flight
 def run_flight(load=setup_06a.load_06a, where='container', host=None, path='pub',
-               fetch_logs=flight.fetch_container_logs):
+               fetch_logs=flight.fetch_container_logs, read_rtf=rtf_mod.read_rtf):
     os.makedirs(OUT_DIR, exist_ok=True)
     cfg = load_criteria()
     m = load(OUT_DIR, host) if host else load(OUT_DIR)
@@ -409,7 +410,10 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, path='pub'
                 criteria=cfg['raw'], dt=DT, model_06a=setup_06a.MODEL_06A, safety=SAFETY,
                 safety_version=flight.SAFETY_VERSION, goto_mode='ack=True (takeoff only)', seed=None,
                 seed_note='no RNG in this script; simulator has no recorded seed',
-                started_unix=time.time(), abort=None, restore=None)
+                started_unix=time.time(), abort=None, restore=None,
+                rtf=dict(note='Gazebo /stats at flight start and end (noc/common/rtf.py); recorded only, '
+                              'no threshold. Controllers run on the wall clock: dynamic results scale with RTF.',
+                         start=read_rtf(where)))
     error = None
     err_counts = {}
     writer = None
@@ -567,6 +571,7 @@ def run_flight(load=setup_06a.load_06a, where='container', host=None, path='pub'
         finally:
             if where == 'host':
                 meta['container_logs'] = fetch_logs(OUT_DIR)
+            meta['rtf']['end'] = read_rtf(where)
             meta['finished_unix'] = time.time()
             meta['error'] = error
             meta['read_error_counts'] = err_counts

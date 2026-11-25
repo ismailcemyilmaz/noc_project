@@ -6,6 +6,7 @@
 - **Script'ler:** koşu `noc/tests/t02_live_k.py` (git rev `921cf13`), analiz `noc/analysis/a02_live_k.py`
 - **Çıktılar:** `noc/results/02_live_k/metrics.json` (sha256 envanteri dahil), `live_k.png`
 - **Yeniden üretim:** `.venv/bin/python -m noc.analysis.a02_live_k`
+- **RTF:** /stats kaydı yok (RTF kaydından önceki uçuş). Loglardan (jiroskop ↔ optitrack): **0.823** (R² 0.93) [HESAP]. Oturma süreleri duvar saatinde; simülasyon zamanında ≈ 0.82 katı. Statik kuvvetler etkilenmez (CLAUDE.md, `05b_diagnosis.md` §3.5).
 - **Config:** `noc/config/af_on_baseline.json`; kalkıştan önce okunan AF parametreleri birebir eşleşti
   (mass 5, K = [10, 100, 100, 50, 50, 50], B = 2√(M·K) K_x = 10 için, J).
 - **Seed:** yok (koşuda RNG yok; simülatör seed'i kaydedilmiyor).

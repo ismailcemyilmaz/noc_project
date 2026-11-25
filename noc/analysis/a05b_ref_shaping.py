@@ -20,6 +20,7 @@ import numpy as np
 
 from noc.analysis.baseline_06a import sha256
 from noc.tests import t05b_ref_shaping_probe as T
+from noc.analysis import rtf_logs
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 LOG_DIR = os.path.join(REPO, 'logs', 'noc', 't05b_ref_shaping')
@@ -63,6 +64,12 @@ def compare(a, b, rtol=1e-6, atol=1e-9):
     return bad
 
 
+def _shaping_window(d):
+    tw = d['t_write_wall'][d['phase'] == 1]
+    tw = tw[np.isfinite(tw)]
+    return (float(tw[0]), float(tw[-1])) if tw.size else (None, None)
+
+
 def run(log_dir=LOG_DIR, criteria=T.CRITERIA):
     d, events, meta = load(log_dir)
     cfg = T.load_criteria(criteria)
@@ -82,6 +89,7 @@ def run(log_dir=LOG_DIR, criteria=T.CRITERIA):
                     flight_git_rev=meta.get('git_rev'), write_path=meta.get('write_path')),
         verdict=verdict, status='PASS' if ev['all_pass'] else 'FAIL',
         offline_equals_meta=not mism, mismatches=[list(map(str, m)) for m in mism[:20]],
+        rtf=rtf_logs.run_rtf(log_dir, *_shaping_window(d)),
         evaluation=ev)
 
 
@@ -92,6 +100,7 @@ def main(argv=None):
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(os.path.join(OUT_DIR, 'metrics.json'), 'w') as f:
         json.dump(res, f, indent=1)
+    print(rtf_logs.fmt(res['rtf']))
     print(json.dumps(dict(status=res['status'], verdict=res['verdict'],
                           offline_equals_meta=res['offline_equals_meta']), indent=1))
     return 0

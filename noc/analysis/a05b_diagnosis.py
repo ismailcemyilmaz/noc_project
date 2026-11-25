@@ -42,6 +42,8 @@ from noc.analysis.logs import read_log
 from noc.analysis.baseline_06a import sha256, rpy_to_R
 from noc.common import params as P
 from noc.tests import t05b_ref_shaping_probe as T
+from noc.analysis import rtf_logs
+from noc.analysis.rtf_logs import slope0, cumint, rate_from_angle, rate_from_gyro, time_scale  # noqa: F401
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 LOG_DIR = os.path.join(REPO, 'logs', 'noc', 't05b_ref_shaping')
@@ -61,14 +63,6 @@ LOGS = ('uavpos', 'uavatt', 'rotorcraft', 'opti', 'pom')
 
 
 # ---------------------------------------------------------------- small helpers
-def slope0(f, g):
-    """Least squares f ~ c g through the origin; R^2 against the mean of f."""
-    f, g = np.asarray(f, float), np.asarray(g, float)
-    ok = np.isfinite(f) & np.isfinite(g)
-    f, g = f[ok], g[ok]
-    c = float(np.sum(f * g) / np.sum(g * g))
-    ss = np.sum((f - f.mean()) ** 2)
-    return dict(c=c, r2=float(1 - np.sum((f - c * g) ** 2) / ss) if ss > 0 else math.nan, n=int(f.size))
 
 
 def slope_bias(f, g, T_):
@@ -79,8 +73,6 @@ def slope_bias(f, g, T_):
     return dict(c=float(c), bias_N=float(b), r2=float(1 - np.sum((f - A @ [c, b]) ** 2) / ss), n=int(f.size))
 
 
-def cumint(t, x):
-    return np.concatenate([[0.0], np.cumsum(np.diff(t) * 0.5 * (x[1:] + x[:-1]))])
 
 
 def quat_to_R(q):
@@ -99,24 +91,10 @@ def held(t_src, x_src, t):
     return np.asarray(x_src)[ok][np.clip(i, 0, None)]
 
 
-def rate_from_angle(t_o, ang, t, h=RATE_HALF):
-    a = np.unwrap(ang)
-    return (np.interp(t + h, t_o, a) - np.interp(t - h, t_o, a)) / (2 * h)
 
 
-def rate_from_gyro(t_g, w, t, h=RATE_HALF):
-    ok = np.isfinite(w)
-    c = cumint(t_g[ok], w[ok])
-    return (np.interp(t + h, t_g[ok], c) - np.interp(t - h, t_g[ok], c)) / (2 * h)
 
 
-def time_scale(t_g, gyro, t_o, angles, t0, t1, h=RATE_HALF):
-    """Slope of d(angle)/dt (pose on the wall clock) against the gyro rate. 1 if the simulated
-    body evolves at wall-clock speed; < 1 if the simulation runs slower than real time."""
-    grid = np.arange(t0 + 2 * h, t1 - 2 * h, 0.01)
-    gs = np.concatenate([rate_from_gyro(t_g, w, grid, h) for w in gyro])
-    da = np.concatenate([rate_from_angle(t_o, a, grid, h) for a in angles])
-    return slope0(da, gs)
 
 
 def momentum(t_f, F, t_p, pos, a, b, mass, T_=MOM_T, h=RATE_HALF, step=0.05):
@@ -485,6 +463,8 @@ def run(log_dir=LOG_DIR, out_dir=OUT_DIR):
                            sdf_sha256=sha256(SDF), sdf_06a=os.path.relpath(SDF_06A, REPO),
                            sha256={n: sha256(os.path.join(log_dir, n)) for n in
                                    (T.NPZ_NAME, 'events.json', 'meta.json', *(f'{x}.log' for x in LOGS))}))
+    res['rtf'] = rtf_logs.run_rtf(log_dir, et['switch'], et['k_changes'][-1][0] + 5.0,
+                                  rc=logs['rotorcraft'], opti=logs['opti'])
     res['1_force_law'] = force_law(d, logs['uavpos'], et, mass)
     frame, frame_data = thrust_frame(d, logs['uavpos'], logs, et)
     res['1_force_law']['thrust_frame'] = frame

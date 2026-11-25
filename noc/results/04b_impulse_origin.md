@@ -5,6 +5,7 @@
 - **Çıktılar:** `noc/results/04b_impulse_origin/metrics.json`, `impulse_origin.png`.
 - **Yeniden üretim:** `.venv/bin/python -m noc.analysis.a04c_impulse_origin` (permütasyon seed'i 0).
 - **Durum:** uçuş sonrası ve kapı dışı analiz. Eşikler ve pencereler veri görüldükten sonra seçildi.
+- **RTF:** /stats kaydı yok. Loglardan (jiroskop ↔ optitrack) **0.657** (R² 0.94); temas penceresinde F/T sim damgaları ↔ duvar saati **0.645** [HESAP]. İki bağımsız yöntem %2 içinde uyumlu. Frekans ve ζ değerleri bu RTF ile yorumlanmalı (CLAUDE.md).
 
 **Etiketler:** **[SİM]** Gazebo F/T sensörü. **[LOG]** loglanmış sinyal. **[HESAP]** offline türetilmiş değer.
 **Zaman tabanı:** F/T başlık damgası sim zamanı. Component log'ları wall-clock; 0.1 s'lik zarfla eşlendi (04_ft_check.md §2).

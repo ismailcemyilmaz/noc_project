@@ -9,6 +9,7 @@
   leaf by leaf (`offline_equals_meta: true`).
 - **Reproduce:** `.venv/bin/python -m noc.analysis.a05b_ref_shaping`. No randomness.
 - **Why it failed:** `noc/results/05b_diagnosis.md`.
+- **RTF:** not recorded by this flight (recording added afterwards). From the logs (gyro vs optitrack): **0.690** (R² 0.94). ω_n and ζ above are wall-clock values (CLAUDE.md).
 
 The previous version of this file recorded the failed pre-flight check of `f4ba4e8` (genomix publisher data
 not keyed by the port name). That bug was fixed in `66c1a20`; the record is in git history.

@@ -6,6 +6,7 @@
   - Karşılaştırma için `logs/noc/t02_live_k/` (t02, basamaklar)
 - **Script'ler:** koşu `noc/tests/t03_k_ramp.py` (git rev `cd05d95`), analiz `noc/analysis/a03_k_ramp.py`
 - **Ölçütler:** `noc/config/t03_k_ramp_criteria.json`, uçuştan önce commit edildi.
+- **RTF:** /stats kaydı yok. Loglardan (jiroskop ↔ optitrack): t03 **0.737**, t02 **0.823** (R² 0.93) [HESAP]. Oturma süreleri ve rampa hızı (N/m/s) duvar saatinde; statik kuvvetler etkilenmez (CLAUDE.md).
   - `f71c8cd`: Kapı A2 ölçütleri C1–C5.
   - `24165f5`: Değişiklik 1; yalnızca gate'e girmeyen 2σ oturma kuralı.
   - Analiz sırasında okunan dosyanın sha256'sı `c09533c9…`. Uçuştan sonra dosyada değişiklik yok
