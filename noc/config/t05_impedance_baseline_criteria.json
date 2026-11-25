@@ -33,20 +33,81 @@
  "timeline_nominal_s": {
   "_format": "[t, x, y, z, yaw, duration] for gotos; wall clock from the first cycle",
   "gotos": [
-   [2.0, 0.0, 0.0, 1.0, 0, 5.0],
-   [10.0, 1.2, 0.0, 1.0, 0, 4.0],
-   [34.0, 1.3, 0.0, 1.0, 0, 3.0],
-   [40.0, 1.55, 0.0, 1.0, 0, 8.0],
-   [78.0, 1.2, 0.0, 1.0, 0, 3.0],
-   [92.0, 0.0, 0.0, 0.0, 0, 5.0]
+   [
+    2.0,
+    0.0,
+    0.0,
+    1.0,
+    0,
+    5.0
+   ],
+   [
+    10.0,
+    1.2,
+    0.0,
+    1.0,
+    0,
+    4.0
+   ],
+   [
+    34.0,
+    1.3,
+    0.0,
+    1.0,
+    0,
+    3.0
+   ],
+   [
+    40.0,
+    1.55,
+    0.0,
+    1.0,
+    0,
+    8.0
+   ],
+   [
+    78.0,
+    1.2,
+    0.0,
+    1.0,
+    0,
+    3.0
+   ],
+   [
+    92.0,
+    0.0,
+    0.0,
+    0.0,
+    0,
+    5.0
+   ]
   ],
-  "goto_roles": ["takeoff", "free hover", "pre-contact (tip surface ~6 cm from the wall)", "contact approach", "retreat", "land"],
+  "goto_roles": [
+   "takeoff",
+   "free hover",
+   "pre-contact (tip surface ~6 cm from the wall)",
+   "contact approach",
+   "retreat",
+   "land"
+  ],
   "approach_note": "Without the AF nothing in the reference path is compliant, so the contact goto is split: a 3 s goto to x = 1.30, then a slow 8 s goto to x = 1.55 to limit the impact speed (tip surface reaches the wall at body x ~ 1.36). Contact hold = end of the approach goto (48 s) to the retreat goto (78 s): 30 s wall clock.",
-  "wo_zero": [20.0, 2.0],
+  "wo_zero": [
+   20.0,
+   2.0
+  ],
   "windows": {
-   "FREE1": [26.0, 34.0],
-   "CONTACT": [48.0, 78.0],
-   "FREE2": [84.0, 92.0]
+   "FREE1": [
+    26.0,
+    34.0
+   ],
+   "CONTACT": [
+    48.0,
+    78.0
+   ],
+   "FREE2": [
+    84.0,
+    92.0
+   ]
   },
   "stop": 100.0
  },
@@ -65,11 +126,14 @@
   "F_pred_N": 0.92,
   "formula": "F = Kpxy * d0 = 5 * 0.184 (quasi-static: uavpos f_x = Kpxy (x_d - x), Kixy = 0)",
   "rel_tol": 0.15,
-  "band_N": [0.782, 1.058]
+  "band_N": [
+   0.782,
+   1.058
+  ]
  },
  "criteria": {
   "C1_no_abort_no_read_error": {
-   "rule": "meta.abort is null AND meta.error is null AND sum(meta.read_error_counts) == 0 (errors of the pending sources phynt_des / ext_wrench before they become ready are counted separately and excluded, as in t03/t04)"
+   "rule": "no abort caused by a software error: meta.abort is null AND meta.error is null AND sum(meta.read_error_counts) == 0 (errors of the pending sources phynt_des / ext_wrench before they become ready are counted separately and excluded, as in t03/t04). The flight script aborts ONLY on software errors (read or write error, lost connection / stale uav_input, pending source not ready); force, lateral force, segment error and rotor speeds are recorded and reported, never trip."
   },
   "C2_contact_force": {
    "rule": "abs(F_ft - F_pred_N) <= rel_tol * F_pred_N, with at least min_samples F/T samples in contact_last_10s",
@@ -90,5 +154,24 @@
   "filtered_spread": "mean of the filtered signal, fraction of filtered samples inside band_N, min/max",
   "rtf": "meta.rtf start/end, gyro-vs-optitrack estimate (noc/analysis/rtf_logs.py), F/T header span / wall span over CONTACT",
   "context": "t04 admittance chain (AF K_x = 10, Kpxy = 5): F/T 0.616 N (04_ft_check.md section 4, short envelope). Context only, not a criterion."
- }
+ },
+ "change_log": [
+  {
+   "date": "2026-11-25",
+   "when": "BEFORE the t05 flight (no t05 flight data existed)",
+   "decided_by": "user (group), 2026-11-25",
+   "changed": [
+    "criteria.C1_no_abort_no_read_error.rule"
+   ],
+   "old_values": {
+    "C1_rule": "meta.abort is null AND meta.error is null AND sum(meta.read_error_counts) == 0 (errors of the pending sources phynt_des / ext_wrench before they become ready are counted separately and excluded, as in t03/t04)"
+   },
+   "new_values": {
+    "C1_rule": "no abort caused by a software error: meta.abort is null AND meta.error is null AND sum(meta.read_error_counts) == 0 (errors of the pending sources phynt_des / ext_wrench before they become ready are counted separately and excluded, as in t03/t04). The flight script aborts ONLY on software errors (read or write error, lost connection / stale uav_input, pending source not ready); force, lateral force, segment error and rotor speeds are recorded and reported, never trip."
+   },
+   "reason": "Contact behaviour must be set by the impedance controller alone, with no extra safety layer: force/lateral-force/rotor/segment trips (flight.Safety) are removed from t05, so \"no abort\" now means \"no abort caused by a software error\".",
+   "not_changed": "C2 (0.92 N +/- 15 %, median of the 0.5 s sim-time moving average over the last 10 s before the retreat goto) and C3 unchanged.",
+   "superseded_not_edited": "timeline_nominal_s (incl. approach_note, windows) is no longer read: the approach is now identical to t04 (single goto to x = 1.55 in 2 s) so that both modes see the same condition; the scenario is a script parameter recorded in meta.json[\"scenario\"]. The block is left unchanged as written before the flight. C2 still refers to FREE1 and the retreat goto, now taken from meta.scenario."
+  }
+ ]
 }
