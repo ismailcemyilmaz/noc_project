@@ -199,6 +199,7 @@ class FlightSpec:
     dt: float = DT
     stale_s: float = STALE_S
     slow_hz: float = SLOW_HZ
+    finalize: Callable = None             # (meta, events) -> None, called before meta.json is written
 
 
 def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', host=None,
@@ -482,6 +483,11 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
                 meta['pending'] = pend.summary()
                 arrays = rec.to_arrays() if rec.cols else {}
                 meta['timing_summary'] = timing_summary(arrays)
+                if spec.finalize is not None:
+                    try:
+                        spec.finalize(meta, events)
+                    except Exception as e:      # recorded; the logs are still written
+                        meta['finalize_error'] = f'{type(e).__name__}: {e}'
                 jdump(meta, 'meta.json', out_dir)
                 jdump(events, 'events.json', out_dir)
                 jdump(snaps, 'snapshots.json', out_dir)
