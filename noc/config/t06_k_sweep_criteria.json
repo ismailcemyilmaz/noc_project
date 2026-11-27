@@ -1,0 +1,101 @@
+{
+ "_doc": "Pre-registered criteria for t06_k_sweep (static K sweep in steady wall contact: per-axis stiffness by reference shaping, K_x stepped through 5 levels, y and z at Kbar). Written and committed BEFORE the t06 implementation and flight (2026-11-28). The flight script reads the sweep parameters from this file, the analysis reads every threshold from it. Do not edit after the flight; changes before the flight go to change_log.",
+ "experiment": {
+  "script": "noc/tests/t06_k_sweep.py",
+  "analysis": "noc/analysis/a06_k_sweep.py",
+  "report": "noc/results/06_k_sweep.md",
+  "logs": "logs/noc/t06_k_sweep/",
+  "ft_log": "logs/noc/t06_k_sweep/ft.log (noc/experiments/log_ft.sh in the container, as t05)",
+  "simulation": "noc/experiments/sim_noc.sh (noc-wall-world, noc-tilthex with the ee_joint F/T sensor on /noc/ee_ft), as t05",
+  "run_from": "host (GENOMIX_HOST); --container also possible",
+  "mode": "impedance (noc/common/setup_06a.py)",
+  "chain": "maneuver (t05 gotos) -> ManeuverHold -> ScheduledK (noc/control/k_policy.py) -> reference shaping (noc/common/ref_shaping.py) -> noc publisher -> uavpos.reference; phynt.enable(wo=1, af=0). Shared runner noc/common/impedance_flight.py, the same as t05.",
+  "uavpos_gains_expected": {
+   "Kpxy": 5.0,
+   "Kpz": 25.0,
+   "Kvxy": 7.0,
+   "Kvz": 18.0,
+   "Kixy": 0.0,
+   "Kiz": 1.0
+  },
+  "uavpos_gains_note": "Kbar = (Kpxy, Kvxy) = (5, 7) fixed for the whole flight (06a setup() defaults); Kixy == 0 required (setup raises otherwise).",
+  "mass_kg": 2.72,
+  "mass_source": "noc/common/params.py MASS",
+  "rotor_limits_hz": {
+   "wmin": 16.0,
+   "wmax": 100.0,
+   "source": "06a uavatt.set_wlimit"
+  },
+  "approach": "identical to t05 (meta.scenario of t05: takeoff, free hover x = 1.2, set_wo_zero, FREE1, one 2 s goto to x = 1.55, K = Kbar during the approach)",
+  "rtf": "meta.rtf.start / meta.rtf.end from Gazebo /stats (noc/common/rtf.py), recorded only"
+ },
+ "sweep": {
+  "axis": "x",
+  "K_x_levels_N_per_m": [4.0, 6.0, 8.0, 10.0, 12.0],
+  "zeta": 0.7,
+  "K_vx_rule": "K_vx = 2 * zeta * sqrt(m * K_x) at every level (4 -> 4.618, 6 -> 5.656, 8 -> 6.531, 10 -> 7.302, 12 -> 7.998 N s/m)",
+  "K_y_K_z": "Kbar: K_y = 5, K_z = 25, K_vy = 7, K_vz = 18 for the whole flight",
+  "start_and_end": "K = Kbar (K_x = 5, K_vx = 7) before the first ramp and after the last one (approach and retreat as t05)",
+  "ramp_rate": "K_x and K_vx each move linearly towards the next value at 2.0 per second (N/m/s for K_x, N s/m/s for K_vx); the level hold starts when both have arrived",
+  "ramp_rate_per_s": 2.0,
+  "hold_s_wall": 20.0,
+  "t_sweep_start_nominal_s": 44.0,
+  "t_sweep_start_note": "8 s of contact at Kbar after the contact goto ends (36 s), the same settling time as the t05 CONTACT window start",
+  "timeline_note": "nominal wall s from the first cycle; the script derives it from these parameters, records it in meta.json['levels'] with the wall time of every boundary (window events)",
+  "levels_expected_nominal_s": [
+   {"level": "L1", "K_x": 4.0, "ramp": [44.0, 45.191], "hold": [45.191, 65.191]},
+   {"level": "L2", "K_x": 6.0, "ramp": [65.191, 66.191], "hold": [66.191, 86.191]},
+   {"level": "L3", "K_x": 8.0, "ramp": [86.191, 87.191], "hold": [87.191, 107.191]},
+   {"level": "L4", "K_x": 10.0, "ramp": [107.191, 108.191], "hold": [108.191, 128.191]},
+   {"level": "L5", "K_x": 12.0, "ramp": [128.191, 129.191], "hold": [129.191, 149.191]},
+   {"level": "END", "K_x": 5.0, "ramp": [149.191, 152.691], "hold": null}
+  ],
+  "levels_expected_note": "L1 ramp: K_vx 7 -> 4.618 takes 1.191 s at 2/s (longer than K_x 5 -> 4, 0.5 s); END ramp: K_x 12 -> 5, 3.5 s. Rounded to 1 ms here; the script computes exact values.",
+  "after_sweep": "retreat goto at 156 s (3 s), FREE2 162-170 s, land goto at 170 s (5 s), stop() at 178 s"
+ },
+ "definitions": {
+  "Fn": "as t05: world-x component of the F/T force (child frame rotated with pom roll/pitch/yaw at the mapped wall time)",
+  "ft_wall_time": "as t05: rolling lower envelope of (host receive time - header stamp) over 0.1 s",
+  "sim_time_of_wall_event": "as t05: header stamp of the F/T sample whose mapped wall time is nearest to the event wall time",
+  "bias": "as t05: mean of Fn over FREE1",
+  "filtered": "as t05: centred moving average of (Fn - bias) over 0.5 s of simulation time",
+  "level_window": "per level: F/T samples with stamp in [t_end - 8 s, t_end), simulation time; t_end = simulation time of the level's hold end (window event 'window L<k> end'). If the hold spans less than 8 s of simulation time the window starts at the hold start instead (flagged 'clipped' in the report)",
+  "F_meas": "abs(median of the filtered signal over level_window)",
+  "d0_meas": "median over the pom.log samples whose wall time lies within the mapped wall span of level_window of (x_d - x); x_d = nominal x held by the loop (npz loop.p_d[:, 0], interpolated to the pom stamps), x = pom x",
+  "F_pred_level": "K_x(level) * d0_meas(level); K_x(level) = the scheduled level value (the recorded loop.K[:, 0] over the window is reported)",
+  "airborne_span": "as t05: wall interval from the first to the last pom sample with z > 0.5 m",
+  "rotor_speed": "as t05: meas_v0..meas_v5 of rotorcraft.log (Hz), all finite samples in airborne_span",
+  "r_xy": "lateral force command: hypot(fx, fy) of uavpos.log (uavpos force command, world frame, N), all samples in airborne_span"
+ },
+ "criteria": {
+  "C1_no_abort_no_read_error": {
+   "rule": "as t05 C1: no abort caused by a software error: meta.abort is null AND meta.error is null AND sum(meta.read_error_counts) == 0 (pending-source errors before they become ready excluded). The flight script aborts ONLY on software errors; force, lateral force, rotor speeds are recorded, never trip."
+  },
+  "C2_level_force": {
+   "rule": "for EVERY level L1..L5: abs(F_meas - F_pred_level) <= rel_tol * F_pred_level, with at least min_samples F/T samples in level_window",
+   "rel_tol": 0.10,
+   "min_samples": 1000
+  },
+  "C3_rotor_margin": {
+   "rule": "as t05 C3: over airborne_span max(rotor_speed) <= upper_frac * wmax AND min(rotor_speed) >= wmin / upper_frac",
+   "upper_frac": 0.9,
+   "upper_hz": 90.0,
+   "lower_hz": 17.78
+  },
+  "C4_lateral_command": {
+   "rule": "max(r_xy) over airborne_span < r_xy_max_N. Checked after the flight only; never an abort.",
+   "r_xy_max_N": 5.0
+  }
+ },
+ "all_pass": "C1 AND C2 AND C3 AND C4",
+ "reported_not_gated": {
+  "per_level": "F_meas, d0_meas, K_x * d0_meas, difference (N and %), recorded loop.K[:,0] / loop.K_v[:,0] over the window, sample count, clipped flag",
+  "force_vs_K": "F_meas against K_x with a least-squares line F = a K_x + b: slope a (expected ~ d0) and intercept b (expected ~ 0), compared with the mean d0_meas. A check only, not a model parameter.",
+  "wo_vs_ft": "per level: median of the WO efx (npz ext_wrench, phynt.external_wrench port) minus median of Fn - bias, both signed, over the level window on the wall clock",
+  "ramp_tracking": "per ramp: F/T filtered force against K_x(t) * d0 with d0 = d0_meas of the level the ramp ends in; RMSE, max abs error, and the force change achieved / expected",
+  "loop": "loop period mean / p95 / max, periods > 25 / 30 ms (meta.timing_summary)",
+  "rtf": "meta.rtf start/end, gyro-vs-optitrack estimate (noc/analysis/rtf_logs.py), F/T header span / wall span per level",
+  "context": "K_x * 0.184 m (t05 d0) per level; context only"
+ },
+ "change_log": []
+}
