@@ -8,8 +8,12 @@ An experiment gives a FlightSpec: scenario (gotos, wo_zero, windows, stop), the 
 names. Everything else is here.
 
 Per 20 ms period (timing fix after t05, 05_impedance_baseline.md "Impedance loop"):
-  1. scheduled actions (gotos with ack, set_wo_zero with ack -> never blocking, window / verify events)
-  2. loop step: pom read, maneuver read, K policy, shaping, publisher write
+  1. scheduled actions (gotos with ack -> never blocking, window / verify events), on scenario time
+  2. loop step: pom read, maneuver read, K policy (scenario time), shaping, publisher write
+     2b. WO zero (WoZeroGate, after 06_diagnosis.md section 4): from the planned time, set_wo_zero (ack) is
+         called once |pom vel| < 0.02 m/s has held for 2 s, at most 10 s late ('timeout'). While it waits the
+         scenario clock pauses, so everything after the zero moves by the wait (meta.wo_zero.shift_s; meta.scenario
+         is the shifted one, meta.scenario_planned the given one; npz t_nominal = loop time, t_scenario).
   3. fast reads, every period: phynt.external_wrench (WO; the QP will use it)
   4. slow reads, round robin, each source at SLOW_HZ: uav_input, rotor_meas, phynt_ref, phynt_des,
      wrench_meas, uavpos_ref (held between reads, '<src>.fresh' marks the period it was read)
@@ -176,6 +180,89 @@ def parse_scenario(sc):
                 tf=float(sc['stop']))
 
 
+WO_ZERO_V_MAX = 0.02        # m/s: |pom vel| below this counts as still
+WO_ZERO_STILL_S = 2.0       # s: required continuous stillness before set_wo_zero
+WO_ZERO_MAX_WAIT_S = 10.0   # s: after the planned time, call anyway (condition 'timeout')
+
+
+class WoZeroGate:
+    """Decides when set_wo_zero is called: at the first loop time t >= t_planned at which
+    |pom vel| < v_max has held continuously for still_s (the still interval may start before
+    t_planned); if that does not happen by t_planned + max_wait_s, it is called anyway ('timeout').
+    Times are loop nominal times (ts); a stalled period makes the wall span longer, never shorter.
+    An invalid / non-finite velocity breaks the still interval."""
+
+    def __init__(self, t_planned, duration=2.0, v_max=WO_ZERO_V_MAX, still_s=WO_ZERO_STILL_S,
+                 max_wait_s=WO_ZERO_MAX_WAIT_S):
+        self.t_planned, self.v_max, self.still_s, self.max_wait_s = float(t_planned), v_max, still_s, max_wait_s
+        self.duration = float(duration)
+        self.still_since = None
+        self.during = dict(speed_max=None, n=0)    # |v| over the zero acquisition [t_call, t_call + duration]
+        self.v_max_wait = 0.0           # max |v| seen from t_planned until the decision
+        self.n_wait = 0
+        self.decision = None
+
+    def update(self, t, vel):
+        """Feed one period; returns the decision dict once (when the call must be made), else None."""
+        v = np.asarray(vel, float)
+        speed = float(np.linalg.norm(v)) if v.shape == (3,) and np.all(np.isfinite(v)) else math.nan
+        if self.decision is not None:
+            if t <= self.decision['t_call'] + self.duration + 1e-9:
+                d = self.during
+                sp = speed if math.isfinite(speed) else math.inf
+                d['speed_max'] = sp if d['speed_max'] is None else max(d['speed_max'], sp)
+                d['n'] += 1
+            return None
+        if math.isfinite(speed) and speed < self.v_max:
+            if self.still_since is None:
+                self.still_since = t
+        else:
+            self.still_since = None
+        if t < self.t_planned - 1e-9:
+            return None
+        self.n_wait += 1
+        self.v_max_wait = max(self.v_max_wait, speed if math.isfinite(speed) else math.inf)
+        still_for = 0.0 if self.still_since is None else t - self.still_since
+        if self.still_since is not None and still_for >= self.still_s - 1e-9:
+            cond = 'still'
+        elif t >= self.t_planned + self.max_wait_s - 1e-9:
+            cond = 'timeout'
+        else:
+            return None
+        self.decision = dict(condition=cond, t_planned=self.t_planned, t_call=float(t),
+                             waited_s=float(t - self.t_planned), still_for_s=float(still_for),
+                             still_since=None if self.still_since is None else float(self.still_since),
+                             speed_at_call=None if not math.isfinite(speed) else speed,
+                             speed_max_while_waiting=None if not math.isfinite(self.v_max_wait) else self.v_max_wait,
+                             n_periods_waiting=self.n_wait)
+        return self.decision
+
+    def describe(self):
+        return dict(rule=f'|pom vel| < {self.v_max} m/s continuously for >= {self.still_s} s (interval may start '
+                         f'before the planned time); else call at planned + {self.max_wait_s} s',
+                    v_max_m_s=self.v_max, still_s=self.still_s, max_wait_s=self.max_wait_s,
+                    clock='loop nominal time t_nominal', decision=self.decision,
+                    during_zero=dict(window=f'[t_call, t_call + {self.duration}] s',
+                                     speed_max_m_s=(None if self.during['speed_max'] is None
+                                                    or not math.isfinite(self.during['speed_max'])
+                                                    else self.during['speed_max']),
+                                     n_periods=self.during['n']))
+
+
+def shift_scenario(scenario, t_from, shift):
+    """Scenario with every time > t_from moved by +shift (gotos, windows, stop). The runner pauses
+    its scenario clock while it waits for stillness, so in loop time everything after the planned
+    set_wo_zero happens `shift` later."""
+    sc = json.loads(json.dumps(scenario))
+    mv = (lambda t: float(t) + shift if float(t) > t_from + 1e-9 else float(t))
+    for g in sc['gotos']:
+        g['t'] = mv(g['t'])
+    sc['windows'] = {k: [mv(a), mv(b)] for k, (a, b) in sc['windows'].items()}
+    sc['wo_zero'] = [float(sc['wo_zero'][0]) + shift, float(sc['wo_zero'][1])]
+    sc['stop'] = mv(sc['stop'])
+    return sc
+
+
 def slow_slot(j, n_slots):
     """Cycle slot (i % n_slots) at which slow source j is read."""
     return j % n_slots
@@ -200,6 +287,9 @@ class FlightSpec:
     stale_s: float = STALE_S
     slow_hz: float = SLOW_HZ
     finalize: Callable = None             # (meta, events) -> None, called before meta.json is written
+    wo_zero_v_max: float = WO_ZERO_V_MAX
+    wo_zero_still_s: float = WO_ZERO_STILL_S
+    wo_zero_max_wait_s: float = WO_ZERO_MAX_WAIT_S
 
 
 def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', host=None,
@@ -224,7 +314,11 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
                           'written with af=0 (impedance_notes.md section 9)',
                 model_06a=setup_06a.MODEL_06A, model=ft_log.model_info(),
                 safety_signals_cfg=SAFETY, safety_version=flight.SAFETY_VERSION,
-                goto_mode='ack=True (flight.goto); set_wo_zero ack=True',
+                goto_mode='ack=True (flight.goto); set_wo_zero ack=True, called by WoZeroGate (meta.wo_zero)',
+                scenario_planned=spec.scenario,
+                scenario_clock_note='scenario = planned scenario with every time after the planned set_wo_zero moved by '
+                              'wo_zero.shift_s (loop time t_nominal); the scenario clock (t_scenario, also the K '
+                              'policy time) pauses while the runner waits for stillness',
                 pending_sources=list(PENDING_SOURCES), ft_wait_s=spec.ft_wait_s, ft_min_msgs=spec.ft_min_msgs,
                 seed=None, seed_note='no RNG in this script; simulator has no recorded seed',
                 started_unix=clock(), abort=None, verify={},
@@ -247,6 +341,7 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
     error = None
     err_counts, pend_counts, all_counts = {}, {}, {}
     landed = False
+    gate, shift_n = None, 0
     try:
         check_contact_x(m)
         w0 = clock(); meta['setup_06a'] = setup_06a.setup(m, MODE); ev('setup', -1.0, w0, clock())
@@ -288,6 +383,10 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
         seg = (np.asarray(p0, float), np.asarray(p0, float))
         gotos, windows = list(sc['gotos']), sc['windows']
         N = int(round(sc['tf'] / DT_))
+        gate = WoZeroGate(sc['wo_zero'][0], sc['wo_zero'][1], spec.wo_zero_v_max, spec.wo_zero_still_s,
+                          spec.wo_zero_max_wait_s)
+        N_max = N + int(math.ceil(spec.wo_zero_max_wait_s / DT_)) + 2
+        shift_n = 0                               # periods the scenario clock paused for the WO zero
         wo_done, gi = False, 0
         win_state = {k: 0 for k in windows}       # 0 not started, 1 started, 2 ended
         verify_pending = dict(spec.verify_at)
@@ -295,19 +394,19 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
         abort_land = None
         record_prev_s, last_ft = 0.0, (math.nan,) * len(ft_log.COLS)
         t0 = clock()
-        for i in range(N):
-            ts = i * DT_
+        for i in range(N_max):
+            if i - shift_n >= N:
+                break
+            ts = i * DT_                          # loop time (t_nominal)
+            t_sc = (i - shift_n) * DT_            # scenario time (paused while waiting for the WO zero)
             c0 = perf()
-            # 1. scheduled actions (all non-blocking)
+            # 1. scheduled actions (all non-blocking); set_wo_zero is called after the loop step (WoZeroGate)
             if abort_land is None:
-                if not wo_done and ts >= sc['wo_zero'][0]:
-                    w0 = clock(); r = m.phynt.set_wo_zero(duration=sc['wo_zero'][1], ack=True)
-                    ev('phynt.set_wo_zero(ack)', ts, w0, clock(), {'reply': repr(r)[:200]})
-                    wo_done = True
-                if gi < len(gotos) and ts >= gotos[gi][0]:
+                if gi < len(gotos) and t_sc >= gotos[gi][0]:
                     args = gotos[gi][1]
                     w0 = clock(); r = flight.goto(m, args)
-                    ev('maneuver.goto(ack)', ts, w0, clock(), {'args': list(args), 'reply': repr(r)[:200]})
+                    ev('maneuver.goto(ack)', ts, w0, clock(), {'args': list(args), 'reply': repr(r)[:200],
+                                                                't_scenario': t_sc})
                     if pend.goto_wall is None:
                         pend.goto_wall = w0
                     seg = (seg[1], np.array(args[:3], float))
@@ -321,12 +420,12 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
                     landed = True
                     break
             for name, (a, b) in windows.items():
-                if win_state[name] == 0 and ts >= a:
+                if win_state[name] == 0 and t_sc >= a:
                     w1 = clock(); ev(f'window {name} start', ts, w1, w1); win_state[name] = 1
-                elif win_state[name] == 1 and ts >= b:
+                elif win_state[name] == 1 and t_sc >= b:
                     w1 = clock(); ev(f'window {name} end', ts, w1, w1); win_state[name] = 2
             for lbl, t_v in list(verify_pending.items()):
-                if ts >= t_v:
+                if t_sc >= t_v:
                     w0 = clock()
                     try:
                         meta['verify'][lbl] = setup_06a.verify_chain(m, None, writer.last[0])
@@ -335,9 +434,24 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
                     ev(f'verify_chain {lbl}', ts, w0, clock())
                     del verify_pending[lbl]
             sched_s = perf() - c0
-            # 2. impedance loop
-            lo = loop.step(ts)
+            # 2. impedance loop (the K policy runs on scenario time)
+            lo = loop.step(t_sc)
             t_wall = clock()
+            # 2b. WO zero on stillness (pom velocity of this period)
+            dec = gate.update(ts, lo['pom'][0]['vel']) if (abort_land is None or wo_done) else None
+            if abort_land is None and not wo_done:
+                pz = perf()
+                if dec is not None:
+                    w0 = clock(); r = m.phynt.set_wo_zero(duration=sc['wo_zero'][1], ack=True)
+                    ev('phynt.set_wo_zero(ack)', ts, w0, clock(), {'reply': repr(r)[:200], 't_scenario': t_sc,
+                                                                    'condition': dec['condition'],
+                                                                    'waited_s': dec['waited_s']})
+                    print(f"[wo_zero] {dec['condition']}: waited {dec['waited_s']:.2f} s, still for "
+                          f"{dec['still_for_s']:.2f} s, |v| at call {dec['speed_at_call']}", flush=True)
+                    wo_done = True
+                elif ts >= sc['wo_zero'][0] - 1e-9:
+                    shift_n += 1                  # scenario clock pauses for the next period
+                sched_s += perf() - pz
             # 3. fast reads
             p1 = perf()
             errors = {k: '' for k in sources}
@@ -386,6 +500,7 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
             p5 = perf()
             rec.add_scalar('i', i)
             rec.add_scalar('t_nominal', ts)
+            rec.add_scalar('t_scenario', t_sc)
             rec.add_scalar('t_wall', t_wall)
             rec.add_scalar('t_mono', mono())
             rec.add_scalar('late_s', (t_wall - t0) - ts)
@@ -458,7 +573,7 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
             meta['verify']['before_stop'] = setup_06a.verify_chain(m, None, writer.last[0])
         except Exception as e:
             meta['verify']['before_stop'] = {'error': f'{type(e).__name__}: {e}'}
-        snaps['before_stop'] = snapshot(m, 'before_stop', sc['tf'])
+        snaps['before_stop'] = snapshot(m, 'before_stop', sc['tf'] + shift_n * DT_)
     except BaseException as e:
         error = ''.join(traceback.format_exception(type(e), e, e.__traceback__))
         raise
@@ -481,6 +596,17 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
                 meta['read_error_counts_pending'] = pend_counts
                 meta['read_error_counts_all'] = all_counts
                 meta['pending'] = pend.summary()
+                if gate is not None:
+                    shift = shift_n * DT_ if wo_done else None
+                    meta['wo_zero'] = dict(gate.describe(), called=wo_done, shift_s=shift,
+                                           condition=gate.decision['condition'] if wo_done else None)
+                    if not wo_done:
+                        meta['wo_zero']['not_called'] = ('abort or end of flight before the gate decided; scenario '
+                                                         f'clock paused {shift_n * DT_:.2f} s')
+                    if shift is not None:
+                        meta['scenario'] = shift_scenario(spec.scenario, sc['wo_zero'][0], shift)
+                else:
+                    meta['wo_zero'] = dict(called=False, condition=None, note='flight ended before the loop')
                 arrays = rec.to_arrays() if rec.cols else {}
                 meta['timing_summary'] = timing_summary(arrays)
                 if spec.finalize is not None:
