@@ -11,7 +11,7 @@ Per 20 ms period (timing fix after t05, 05_impedance_baseline.md "Impedance loop
   1. scheduled actions (gotos with ack -> never blocking, window / verify events), on scenario time
   2. loop step: pom read, maneuver read, K policy (scenario time), shaping, publisher write
      2b. WO zero (WoZeroGate, after 06_diagnosis.md section 4): from the planned time, set_wo_zero (ack) is
-         called once |pom vel| < 0.02 m/s has held for 2 s, at most 10 s late ('timeout'). While it waits the
+         called once |pom vel| < 0.02 m/s and |p - p_d| < 0.01 m have held for 2 s, at most 10 s late ('timeout'). While it waits the
          scenario clock pauses, so everything after the zero moves by the wait (meta.wo_zero.shift_s; meta.scenario
          is the shifted one, meta.scenario_planned the given one; npz t_nominal = loop time, t_scenario).
   3. fast reads, every period: phynt.external_wrench (WO; the QP will use it)
@@ -181,39 +181,51 @@ def parse_scenario(sc):
 
 
 WO_ZERO_V_MAX = 0.02        # m/s: |pom vel| below this counts as still
+WO_ZERO_E_MAX = 0.01        # m: |p - p_d| below this counts as settled (p = pom, p_d = held nominal)
 WO_ZERO_STILL_S = 2.0       # s: required continuous stillness before set_wo_zero
 WO_ZERO_MAX_WAIT_S = 10.0   # s: after the planned time, call anyway (condition 'timeout')
 
 
 class WoZeroGate:
     """Decides when set_wo_zero is called: at the first loop time t >= t_planned at which
-    |pom vel| < v_max has held continuously for still_s (the still interval may start before
-    t_planned); if that does not happen by t_planned + max_wait_s, it is called anyway ('timeout').
+    BOTH |pom vel| < v_max AND |p - p_d| < e_max have held continuously for still_s (the still
+    interval may start before t_planned); if that does not happen by t_planned + max_wait_s, it is
+    called anyway ('timeout'). p = pom position, p_d = nominal position held by the loop (ManeuverHold).
     Times are loop nominal times (ts); a stalled period makes the wall span longer, never shorter.
-    An invalid / non-finite velocity breaks the still interval."""
+    An invalid / non-finite velocity or position error breaks the still interval.
+    e_max added after the review of 06_diagnosis.md section 4: the zero windows of t05 / t06 had a mean
+    v_x of 0.013 / 0.010 m/s (below v_max) while e_x was still +-0.03 m."""
 
     def __init__(self, t_planned, duration=2.0, v_max=WO_ZERO_V_MAX, still_s=WO_ZERO_STILL_S,
-                 max_wait_s=WO_ZERO_MAX_WAIT_S):
+                 max_wait_s=WO_ZERO_MAX_WAIT_S, e_max=WO_ZERO_E_MAX):
         self.t_planned, self.v_max, self.still_s, self.max_wait_s = float(t_planned), v_max, still_s, max_wait_s
+        self.e_max = e_max
         self.duration = float(duration)
         self.still_since = None
-        self.during = dict(speed_max=None, n=0)    # |v| over the zero acquisition [t_call, t_call + duration]
+        self.during = dict(speed_max=None, err_max=None, n=0)   # over the zero acquisition [t_call, t_call + duration]
         self.v_max_wait = 0.0           # max |v| seen from t_planned until the decision
+        self.e_max_wait = 0.0           # max |p - p_d| seen from t_planned until the decision
         self.n_wait = 0
         self.decision = None
 
-    def update(self, t, vel):
-        """Feed one period; returns the decision dict once (when the call must be made), else None."""
-        v = np.asarray(vel, float)
-        speed = float(np.linalg.norm(v)) if v.shape == (3,) and np.all(np.isfinite(v)) else math.nan
+    @staticmethod
+    def _norm(x):
+        a = np.asarray(x, float)
+        return float(np.linalg.norm(a)) if a.shape == (3,) and np.all(np.isfinite(a)) else math.nan
+
+    def update(self, t, vel, pos_err):
+        """Feed one period (vel = pom velocity, pos_err = p - p_d); returns the decision dict once
+        (when the call must be made), else None."""
+        speed, err = self._norm(vel), self._norm(pos_err)
+        fin = lambda x: x if math.isfinite(x) else math.inf
         if self.decision is not None:
             if t <= self.decision['t_call'] + self.duration + 1e-9:
                 d = self.during
-                sp = speed if math.isfinite(speed) else math.inf
-                d['speed_max'] = sp if d['speed_max'] is None else max(d['speed_max'], sp)
+                d['speed_max'] = fin(speed) if d['speed_max'] is None else max(d['speed_max'], fin(speed))
+                d['err_max'] = fin(err) if d['err_max'] is None else max(d['err_max'], fin(err))
                 d['n'] += 1
             return None
-        if math.isfinite(speed) and speed < self.v_max:
+        if math.isfinite(speed) and speed < self.v_max and math.isfinite(err) and err < self.e_max:
             if self.still_since is None:
                 self.still_since = t
         else:
@@ -221,7 +233,8 @@ class WoZeroGate:
         if t < self.t_planned - 1e-9:
             return None
         self.n_wait += 1
-        self.v_max_wait = max(self.v_max_wait, speed if math.isfinite(speed) else math.inf)
+        self.v_max_wait = max(self.v_max_wait, fin(speed))
+        self.e_max_wait = max(self.e_max_wait, fin(err))
         still_for = 0.0 if self.still_since is None else t - self.still_since
         if self.still_since is not None and still_for >= self.still_s - 1e-9:
             cond = 'still'
@@ -234,18 +247,22 @@ class WoZeroGate:
                              still_since=None if self.still_since is None else float(self.still_since),
                              speed_at_call=None if not math.isfinite(speed) else speed,
                              speed_max_while_waiting=None if not math.isfinite(self.v_max_wait) else self.v_max_wait,
+                             err_at_call=None if not math.isfinite(err) else err,
+                             err_max_while_waiting=None if not math.isfinite(self.e_max_wait) else self.e_max_wait,
                              n_periods_waiting=self.n_wait)
         return self.decision
 
     def describe(self):
-        return dict(rule=f'|pom vel| < {self.v_max} m/s continuously for >= {self.still_s} s (interval may start '
-                         f'before the planned time); else call at planned + {self.max_wait_s} s',
-                    v_max_m_s=self.v_max, still_s=self.still_s, max_wait_s=self.max_wait_s,
+        fin = lambda x: None if x is None or not math.isfinite(x) else x
+        return dict(rule=f'|pom vel| < {self.v_max} m/s AND |p - p_d| < {self.e_max} m continuously for >= '
+                         f'{self.still_s} s (interval may start before the planned time); else call at planned + '
+                         f'{self.max_wait_s} s',
+                    v_max_m_s=self.v_max, e_max_m=self.e_max, still_s=self.still_s, max_wait_s=self.max_wait_s,
+                    pos_err='p - p_d, p = pom robot pos, p_d = loop.p_d (nominal held by ManeuverHold)',
                     clock='loop nominal time t_nominal', decision=self.decision,
                     during_zero=dict(window=f'[t_call, t_call + {self.duration}] s',
-                                     speed_max_m_s=(None if self.during['speed_max'] is None
-                                                    or not math.isfinite(self.during['speed_max'])
-                                                    else self.during['speed_max']),
+                                     speed_max_m_s=fin(self.during['speed_max']),
+                                     err_max_m=fin(self.during['err_max']),
                                      n_periods=self.during['n']))
 
 
@@ -290,6 +307,7 @@ class FlightSpec:
     wo_zero_v_max: float = WO_ZERO_V_MAX
     wo_zero_still_s: float = WO_ZERO_STILL_S
     wo_zero_max_wait_s: float = WO_ZERO_MAX_WAIT_S
+    wo_zero_e_max: float = WO_ZERO_E_MAX
 
 
 def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', host=None,
@@ -384,7 +402,7 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
         gotos, windows = list(sc['gotos']), sc['windows']
         N = int(round(sc['tf'] / DT_))
         gate = WoZeroGate(sc['wo_zero'][0], sc['wo_zero'][1], spec.wo_zero_v_max, spec.wo_zero_still_s,
-                          spec.wo_zero_max_wait_s)
+                          spec.wo_zero_max_wait_s, spec.wo_zero_e_max)
         N_max = N + int(math.ceil(spec.wo_zero_max_wait_s / DT_)) + 2
         shift_n = 0                               # periods the scenario clock paused for the WO zero
         wo_done, gi = False, 0
@@ -438,7 +456,8 @@ def run_flight(spec: FlightSpec, load=setup_06a.load_06a, where='container', hos
             lo = loop.step(t_sc)
             t_wall = clock()
             # 2b. WO zero on stillness (pom velocity of this period)
-            dec = gate.update(ts, lo['pom'][0]['vel']) if (abort_land is None or wo_done) else None
+            pos_err = np.asarray(lo['pom'][0]['pos'], float) - np.asarray(lo['p_d'], float)
+            dec = gate.update(ts, lo['pom'][0]['vel'], pos_err) if (abort_land is None or wo_done) else None
             if abort_land is None and not wo_done:
                 pz = perf()
                 if dec is not None:

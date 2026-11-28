@@ -22,11 +22,16 @@ NOSLEEP = lambda s: None
 RTF = dict(window=0.7, inst_mean=0.7, error=None, n=10)
 
 
-def feed(gate, speeds, t0=0.0, dt=DT):
-    """Feed |v| along x, one per period; returns (t, decision) of the first decision or (None, None)."""
+Z3 = [0.0, 0.0, 0.0]
+
+
+def feed(gate, speeds, t0=0.0, dt=DT, errs=None):
+    """Feed |v| (and |p - p_d|) along x, one per period; returns (t, decision) of the first decision
+    or (None, None)."""
     for i, s in enumerate(speeds):
         t = t0 + i * dt
-        d = gate.update(t, [s, 0.0, 0.0])
+        e = 0.0 if errs is None else errs[i]
+        d = gate.update(t, [s, 0.0, 0.0], [e, 0.0, 0.0])
         if d is not None:
             return t, d
     return None, None
@@ -61,7 +66,7 @@ class TestGate(unittest.TestCase):
         g = IF.WoZeroGate(0.0)
         d = None
         for i in range(600):                                   # each axis 0.015 m/s, |v| = 0.026 > 0.02
-            d = d or g.update(i * DT, [0.015, 0.015, 0.0])
+            d = d or g.update(i * DT, [0.015, 0.015, 0.0], Z3)
         self.assertEqual(d['condition'], 'timeout')
 
     def test_interrupted_stillness_restarts(self):
@@ -74,12 +79,12 @@ class TestGate(unittest.TestCase):
     def test_invalid_velocity_breaks_stillness(self):
         g = IF.WoZeroGate(0.0)
         for i in range(90):
-            g.update(i * DT, [0.0, 0.0, 0.0])
-        g.update(90 * DT, [np.nan, 0.0, 0.0])
+            g.update(i * DT, Z3, Z3)
+        g.update(90 * DT, [np.nan, 0.0, 0.0], Z3)
         d = None
         i = 91
         while d is None:
-            d = g.update(i * DT, [0.0, 0.0, 0.0])
+            d = g.update(i * DT, Z3, Z3)
             i += 1
         self.assertAlmostEqual(d['t_call'], 91 * DT + 2.0, places=6)
 
@@ -94,12 +99,59 @@ class TestGate(unittest.TestCase):
     def test_decides_once_and_records_during_zero(self):
         g = IF.WoZeroGate(0.0, duration=2.0)
         t, d = feed(g, [0.0] * 200)                            # decision at 2.0 s
-        self.assertIsNone(g.update(t + DT, [0.0, 0.0, 0.0]))
+        self.assertIsNone(g.update(t + DT, Z3, Z3))
         for i in range(2, 200):
-            self.assertIsNone(g.update(t + i * DT, [0.004, 0.0, 0.0]))
+            self.assertIsNone(g.update(t + i * DT, [0.004, 0.0, 0.0], [0.0, 0.003, 0.0]))
         dz = g.describe()['during_zero']
         self.assertAlmostEqual(dz['speed_max_m_s'], 0.004)
+        self.assertAlmostEqual(dz['err_max_m'], 0.003)
         self.assertEqual(dz['n_periods'], 100)                 # t_call + 0.02 .. t_call + 2.0
+
+
+class TestGatePositionError(unittest.TestCase):
+    def test_slow_but_offset_is_not_still(self):
+        # t05/t06 zero windows: |v| ~ 0.01 m/s (below 0.02) but e_x ~ 0.03 m -> must not count as still
+        g = IF.WoZeroGate(20.0)
+        t, d = feed(g, [0.01] * 2000, errs=[0.03] * 2000)
+        self.assertEqual(d['condition'], 'timeout')
+        self.assertAlmostEqual(t, 30.0, places=6)
+        self.assertAlmostEqual(d['err_at_call'], 0.03)
+        self.assertAlmostEqual(d['err_max_while_waiting'], 0.03)
+
+    def test_both_needed_and_settling_after_planned(self):
+        g = IF.WoZeroGate(20.0)
+        n = 2000
+        err = [0.02 if i * DT < 24.0 else 0.005 for i in range(n)]   # |v| still from the start, e settles at 24 s
+        t, d = feed(g, [0.0] * n, errs=err)
+        self.assertEqual(d['condition'], 'still')
+        self.assertAlmostEqual(t, 26.0, places=6)
+        self.assertAlmostEqual(d['err_at_call'], 0.005)
+
+    def test_error_threshold_strict_and_norm(self):
+        g = IF.WoZeroGate(0.0)
+        t, d = feed(g, [0.0] * 1000, errs=[0.01] * 1000)          # exactly 0.01 m: not settled
+        self.assertEqual(d['condition'], 'timeout')
+        g = IF.WoZeroGate(0.0)
+        d = None
+        for i in range(600):                                        # 0.008 per axis -> |e| = 0.0113 m
+            d = d or g.update(i * DT, Z3, [0.008, 0.008, 0.0])
+        self.assertEqual(d['condition'], 'timeout')
+
+    def test_invalid_position_error_breaks_stillness(self):
+        g = IF.WoZeroGate(0.0)
+        for i in range(90):
+            g.update(i * DT, Z3, Z3)
+        g.update(90 * DT, Z3, [np.nan, 0.0, 0.0])
+        d, i = None, 91
+        while d is None:
+            d = g.update(i * DT, Z3, Z3)
+            i += 1
+        self.assertAlmostEqual(d['t_call'], 91 * DT + 2.0, places=6)
+
+    def test_describe(self):
+        g = IF.WoZeroGate(0.0)
+        self.assertEqual(g.describe()['e_max_m'], 0.01)
+        self.assertIn('|p - p_d| < 0.01 m', g.describe()['rule'])
 
 
 class TestShiftScenario(unittest.TestCase):
@@ -115,24 +167,19 @@ class TestShiftScenario(unittest.TestCase):
 
 
 class MovingWorld(FakeWorld):
-    """FakeWorld whose velocity is v_moving along x until about loop time `still_from`, counted
-    from pom.frame calls (the loop reads pom once per period; preflight / snapshots add a few)."""
+    """FakeWorld whose REPORTED pom velocity is v_moving along x until about loop time `still_from`
+    (counted from pom.frame calls; the loop reads pom once per period, preflight / snapshots add a few).
+    The world state itself is not changed, so p - p_d stays as in FakeWorld."""
 
     def __init__(self, v_moving, still_from=None):
         super().__init__()
-        self._v_moving, self._still_from = v_moving, still_from
+        self.v_moving, self.still_from = v_moving, still_from
         self.pom_reads = 0
-        self._vel = np.zeros(3)
 
-    @property
-    def vel(self):
-        if self._still_from is not None and self.pom_reads * DT >= self._still_from:
-            return np.zeros(3)
-        return np.array([self._v_moving, 0.0, 0.0])
-
-    @vel.setter
-    def vel(self, v):
-        self._vel = v
+    def reported_vx(self):
+        if self.still_from is not None and self.pom_reads * DT >= self.still_from:
+            return 0.0
+        return self.v_moving
 
 
 class _Flight(unittest.TestCase):
@@ -148,9 +195,11 @@ class _Flight(unittest.TestCase):
         frame = mod.pom.frame
 
         def counting_frame(port):
+            out = frame(port)
             if isinstance(w, MovingWorld):
                 w.pom_reads += 1
-            return frame(port)
+                out['frame']['vel']['vx'] = w.reported_vx()
+            return out
         mod.pom.frame = counting_frame
         mk = lambda path, where: FakeFtLogger(path, world=w, f_contact=-1.0)
         out = os.path.join(self.tmp, 'run')
@@ -211,6 +260,8 @@ class TestRunnerStill(_Flight):
         self.assertEqual(wz['decision']['condition'], 'still')
         self.assertEqual(meta['scenario'], meta['scenario_planned'])
         self.assertEqual(wz['v_max_m_s'], 0.02)
+        self.assertEqual(wz['e_max_m'], 0.01)
+        self.assertLess(wz['decision']['err_at_call'], 0.01)
         self.assertEqual(wz['still_s'], 2.0)
         self.assertEqual(wz['max_wait_s'], 10.0)
 

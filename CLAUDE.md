@@ -54,7 +54,7 @@
   Template: `noc/tests/t05_impedance_baseline.py` (ConstantK; F/T logger in the container via
   `docker exec`; aborts only on software errors; approach = t04 approach; impedance_notes.md §9).
 - WO zero in the shared runner (`noc/common/impedance_flight.py` `WoZeroGate`): `set_wo_zero` once
-  |pom vel| < 0.02 m/s for ≥ 2 s, at most 10 s after the planned time; the scenario clock pauses while
+  |pom vel| < 0.02 m/s and |p − p_d| < 0.01 m for ≥ 2 s, at most 10 s after the planned time; the scenario clock pauses while
   waiting (meta.json `wo_zero`, `scenario` = shifted, `scenario_planned`; npz `t_scenario`; K policy on scenario time).
 - New flight criteria files (after t06) define the rotor-speed criterion per phase, free flight and contact
   separately (`noc/common/criteria_rules.py`, template `noc/config/criteria_template_rotor_by_phase.json`,
