@@ -1,44 +1,95 @@
 # Optimization-Based Variable Impedance Control of a TiltHex in Wall Contact
 
 Course project for *Numerical Optimization for Control* at Politecnico di Milano: optimization-based
-variable impedance control for a fully actuated tilted hexarotor (TiltHex) whose end-effector is in contact
-with a wall. It builds on the admittance filter (AF) and wrench observer (WO) of a Gazebo lab setup.
-**Status: the measurement and infrastructure phase is complete; the optimization formulation is not yet
-fixed, and no variable impedance controller exists yet.**
+variable impedance control for a fully actuated tilted hexarotor (TiltHex) whose end-effector presses on a wall
+in Gazebo (telekyb3 / GenoM3, `tk3lab` Docker image). The stiffness `K` of the impedance is the decision variable.
+
+**Status (2026-11-28):**
+
+- **Stage 1 (static impedance controller): done.** The t05 flight passed.
+- **Stage 2 (K sweep and force model validation): static part done.** In t06, `F = K_x d0` holds within 10 % at all 5 levels. Dynamic validation is open because of the Gazebo real-time factor.
+- **Stage 3 (QP): Formulation A exists offline only.** It is paused until the group decides how to continue. Formulation B is not started.
+- **Stages 4–5 (NMPC, regularization / Pareto):** not started.
 
 The detailed reports in [`noc/results/`](noc/results/) are in Turkish. This README summarizes them in English.
-Verified inputs for the optimization, with sources: [`README_summary.md`](noc/results/README_summary.md).
+Verified inputs for the optimization, with sources and commits: [`README_summary.md`](noc/results/README_summary.md).
 
-**Two gains are easy to confuse:** `Kpxy` = 5 is the `uavpos` position gain; `K_x` = 10 N/m is the AF
-stiffness in x (AF mass 5 kg, `B = 2·sqrt(m·K)`).
+## Controller
+
+uavpos (06a gains `Kpxy` 5, `Kpz` 25, `Kvxy` 7, `Kvz` 18, `Kixy` 0) computes
+
+```
+f_d = m a_d + K̄_p (p_d − p) + K̄_v (v_d − v) + m g z_W
+```
+
+With tracking error `e = p − p_d`, the closed loop is `m ë + K̄_v ė + K̄_p e = f_ext`. This is an impedance with
+desired inertia equal to the real mass, so the external force does not have to be measured. In steady contact,
+`F = K_x d0` with `d0 = x_d − x`. `Kixy` must be 0, and `setup_06a` checks that it is.
+
+**Per-axis stiffness by reference shaping (group decision 2026-11-25).** uavpos has a single `Kpxy`, so its gains
+stay fixed at `(K̄_p, K̄_v)`. Every 20 ms the loop sends it a shaped reference built from the measured `p, v`:
+
+```
+p_r = p + K̄_p⁻¹ K (p_d − p),   v_r = v + K̄_v⁻¹ K_v (v_d − v),   a_r = a_d
+⇒  f_d = m a_d + K (p_d − p) + K_v (v_d − v) + m g z_W
+```
+
+`K = diag(K_x, K_y, K_z)` and `K_v` are free. The shaping is algebraic and memoryless; it is not an admittance
+filter. In t06 and Formulation A, the damping follows the stiffness: `K_v = 2·0.7·sqrt(m K)`.
+
+**Chain.** Static, QP and NMPC impedance share this chain. Only the K policy changes.
+
+```
+maneuver.desired → ManeuverHold → K policy → reference shaping → noc publisher ('noc_ref') → uavpos.reference
+(nominal)          (holds last pos   (ConstantK /    (noc/common/      (genomix publisher)          → uavatt → rotorcraft
+                    when idle)        ScheduledK /    ref_shaping.py)
+                                      QP / NMPC)
+pom (p, v) ───────────────────────────────┘          phynt: wrench observer only (enable wo=1, af=0)
+```
+
+`maneuver.desired` carries a position only while a motion runs, so uavpos is never connected to it directly.
+There is no clamping and no safety layer on the contact. Flights abort only on software errors.
 
 ## Repository layout
 
 ```
-noc-ws/                       (container: /shared-workspace)
-├── assets/                   README diagrams from the original lab
-├── gazebo/models/            mrsim-tilthex (lab model), noc-tilthex (adds the end-effector F/T sensor)
-├── gazebo/worlds/            hexa-fa-wall-world (lab), noc-wall-world (loads noc-tilthex)
-├── src/06a-physical-interaction/   original lab 6a, not modified
-├── noc/common/               parameters, genomix readers, 6a setup fix, flight and safety helpers, F/T parser
-├── noc/config/               AF-on baseline and pre-registered gate criteria
-├── noc/experiments/          sim_noc.sh and the F/T logger
-├── noc/tests/                flight experiments (t00–t04) and host unit tests (test_*.py)
-├── noc/analysis/             log readers and per-experiment analysis
-├── noc/results/              reports (Turkish), metrics and plots
-└── logs/                     raw logs, gitignored
+noc-ws/                          (container: /shared-workspace)
+├── src/06a-physical-interaction/   original lab 6a, NOT modified (loaded as a module)
+├── gazebo/models/               mrsim-tilthex (lab), noc-tilthex (adds the ee_joint F/T sensor on /noc/ee_ft)
+├── gazebo/worlds/               hexa-fa-wall-world (lab), noc-wall-world (loads noc-tilthex)
+├── noc/common/                  params, genomix I/O, 06a setup (+ fixes), shared impedance flight runner,
+│                                reference shaping, RTF, F/T parser, acados env check
+├── noc/control/                 impedance loop (ManeuverHold, publisher), K policies, acados smoke test
+├── noc/opt/                     Formulation A (acados OCP + numpy condensed form), offline runner 07a
+├── noc/tests/                   flight scripts t00–t06, fake genomix / F/T, unit tests test_*.py
+├── noc/analysis/                log readers and per-experiment analyses
+├── noc/experiments/             sim_noc.sh, log_ft.sh, rtf_check.sh, host probe, paced dry run
+├── noc/config/                  AF-on baseline, pre-registered criteria, 07a config
+├── noc/docs/                    impedance_notes.md, acados_setup.md, roadmap_link.md
+├── noc/results/                 reports (Turkish), metrics.json, plots
+└── logs/                        raw logs, gitignored
 ```
+
+| File | Role |
+|---|---|
+| [`noc/common/ref_shaping.py`](noc/common/ref_shaping.py) | `shaped_reference`: the formula above, a pure function |
+| [`noc/control/impedance_loop.py`](noc/control/impedance_loop.py) | `ReferencePublisher`, `ManeuverHold`, `ImpedanceLoop.step` (one 20 ms period) |
+| [`noc/control/k_policy.py`](noc/control/k_policy.py) | `ConstantK` (t05), `ScheduledK` (t06); QP / NMPC policies go here |
+| [`noc/common/impedance_flight.py`](noc/common/impedance_flight.py) | `run_flight(FlightSpec)`: shared runner, reads/records, `WoZeroGate`, abort and landing paths |
+| [`noc/common/setup_06a.py`](noc/common/setup_06a.py) | loads 06a, `setup(m, 'impedance')`, `after_start` (WO only, uavpos ← publisher) |
+| [`noc/common/params.py`](noc/common/params.py) | single source of physical parameters (mass 2.72 kg, rotor limits 16–100 Hz, wall, tip) |
+| [`noc/opt/form_a.py`](noc/opt/form_a.py) | Formulation A OCP in acados |
 
 ![Software architecture](assets/software_architecture.png)
 
-Original lab architecture, from the original repository; NOC additions are under `noc/`.
+Original lab architecture; NOC additions are under `noc/`.
 
 ## Requirements and setup
 
 - Docker image `art/tk3lab:ionic-0.2` and the lecturers' release `r-1.3` scripts in `~/tk3lab/releases/r-1.3/scripts`.
-- Host: Python 3 with the packages in [`requirements.txt`](requirements.txt), in `.venv/` (analysis and unit tests only).
+- Host: Python 3 with [`requirements.txt`](requirements.txt) in `.venv/`. casadi 3.7.2 is pinned only because acados `dc6668f` generates code with it.
 
-`tk3lab-run` mounts `~/tk3lab-ws`. Create a launcher that mounts `~/noc-ws` as `/shared-workspace`:
+Create a launcher that mounts `~/noc-ws` as `/shared-workspace` (`~/tk3lab-ws` is not used):
 
 ```bash
 cd ~/tk3lab/releases/r-1.3/scripts
@@ -50,17 +101,18 @@ sh tk3lab-run-noc -g ionic -v 0.2
 
 Open the noVNC desktop at <http://127.0.0.1:6080>.
 
-Host environment and unit tests (no Docker needed):
+Host environment, genomix client and unit tests (no Docker needed for the tests):
 
 ```bash
 cd ~/noc-ws
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+docker cp tk3lab:/opt/openrobots/lib/python3.12/site-packages/genomix .venv/lib/python3.12/site-packages/
+sudo ln -s ~/noc-ws /shared-workspace     # once: 06a uses container paths; load_06a checks it on host runs
 .venv/bin/python -m unittest discover -s noc/tests -t .
 ```
 
-**acados (host).** All optimization uses acados on the host. `acados_template` is not installed from PyPI.
-It is an editable install from the acados source tree, at commit
-`dc6668f8538e49831f03a36ddf755de6e92d38ea` of <https://github.com/acados/acados>:
+**acados (host).** It is built from source at commit `dc6668f8538e49831f03a36ddf755de6e92d38ea`.
+`acados_template` is an editable install (not from PyPI).
 
 ```bash
 git clone https://github.com/acados/acados.git ~/acados && cd ~/acados
@@ -69,155 +121,93 @@ mkdir -p build && cd build && cmake -DACADOS_WITH_QPOASES=ON .. && make -j4 inst
 ~/noc-ws/.venv/bin/pip install -e ~/acados/interfaces/acados_template
 export ACADOS_SOURCE_DIR=$HOME/acados
 export LD_LIBRARY_PATH=$HOME/acados/lib:$LD_LIBRARY_PATH
-cd ~/noc-ws && .venv/bin/python -m noc.common.acados_env      # fails with a list of what is missing
+cd ~/noc-ws && .venv/bin/python -m noc.common.acados_env      # lists what is missing
 ```
 
-The genomix Python client, for closed loop from the host, is copied from the container. Set `GENOMIX_HOST`
-each session, because the bridge IP can change:
+Details: [`noc/docs/acados_setup.md`](noc/docs/acados_setup.md).
+
+## Running a flight
+
+**Terminal 1, in the container** (noVNC desktop terminal; prompt `telekyb3`). Then press **Play** in Gazebo.
 
 ```bash
-docker cp tk3lab:/opt/openrobots/lib/python3.12/site-packages/genomix .venv/lib/python3.12/site-packages/
-sudo ln -s ~/noc-ws /shared-workspace     # once: 06a uses container paths; load_06a checks it on host runs
-export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Networks.bridge.IPAddress}}'):8080
+cd /shared-workspace && sh noc/experiments/sim_noc.sh                     # t04, t05, t06 (F/T sensor)
+cd /shared-workspace/src/06a-physical-interaction && sh simulation.sh     # t01–t03, t05a, t05b
 ```
 
-Details, verification results and the container fallback: [`noc/docs/acados_setup.md`](noc/docs/acados_setup.md).
-
-## Running experiments
-
-**Which simulation script.** Both start the same components; only the world differs.
-
-| Script | World / model | Used by |
-|---|---|---|
-| [`simulation.sh`](src/06a-physical-interaction/simulation.sh) | `hexa-fa-wall-world`, `mrsim-tilthex`, no F/T sensor | t01, t02, t03, t05a, t05b |
-| [`sim_noc.sh`](noc/experiments/sim_noc.sh) | `noc-wall-world`, `noc-tilthex`, F/T sensor on `/noc/ee_ft` | t04 |
-
-**Terminal 1**, in a noVNC desktop terminal. Then press **Play** in the Gazebo window.
-
-```bash
-cd /shared-workspace/src/06a-physical-interaction && sh simulation.sh   # t01, t02, t03, t05a, t05b
-cd /shared-workspace && sh noc/experiments/sim_noc.sh                   # t04
-```
-
-**Terminal 2**, inside the container. **Start Python only after Gazebo is up and Play is pressed.**
-`--check` runs setup, start and preflight without flying.
-
-```bash
-cd /shared-workspace
-# run one line, with the simulation that matches the test
-python3 -m noc.tests.t01_af_on      --check && python3 -m noc.tests.t01_af_on
-python3 -m noc.tests.t02_live_k     --check && python3 -m noc.tests.t02_live_k
-python3 -m noc.tests.t03_k_ramp     --check && python3 -m noc.tests.t03_k_ramp
-python3 -m noc.tests.t04_ft_check   --check && python3 -m noc.tests.t04_ft_check
-python3 -m noc.tests.t05a_gain_probe --container --check && python3 -m noc.tests.t05a_gain_probe --container
-python3 -m noc.tests.t05b_ref_shaping_probe --container --check && python3 -m noc.tests.t05b_ref_shaping_probe --container
-```
-
-`t05a_gain_probe` and `t05b_ref_shaping_probe` can also run **from the host** over the Docker bridge
-([`acados_setup.md`](noc/docs/acados_setup.md)). This replaces Terminal 2. Component logs are copied out
-with `docker cp`.
+**Terminal 2, on the host.** Start only after Gazebo is up and Play is pressed. `--check` runs setup, start and
+preflight without takeoff. The F/T logger is started in the container through `docker exec`; component logs are
+copied out with `docker cp`. Add `--container` to run the same script inside the container instead.
 
 ```bash
 cd ~/noc-ws
 export GENOMIX_HOST=$(docker inspect tk3lab --format '{{.NetworkSettings.Networks.bridge.IPAddress}}'):8080
-.venv/bin/python -m noc.tests.t05a_gain_probe --check && .venv/bin/python -m noc.tests.t05a_gain_probe
-.venv/bin/python -m noc.tests.t05b_ref_shaping_probe --check && .venv/bin/python -m noc.tests.t05b_ref_shaping_probe   # --path set_state: alternative write path
+.venv/bin/python -m noc.tests.t06_k_sweep --check && .venv/bin/python -m noc.tests.t06_k_sweep
+.venv/bin/python -m noc.analysis.a06_k_sweep          # writes noc/results/06_k_sweep.md and 06_k_sweep/
 ```
 
-| Test | What it does | Logs (`logs/noc/`) | Analysis (`noc.analysis.`) | Output (`noc/results/`) |
+`GENOMIX_HOST` must be set in every session, because the bridge IP can change. Do not use a host `gz`.
+To check the Gazebo real-time factor, run `noc/experiments/rtf_check.sh [N]`.
+
+| Test | What it does | Sim | Analysis | Report |
 |---|---|---|---|---|
-| [t01](noc/tests/t01_af_on.py) | 6a contact scenario with the WO and AF active | `t01_af_on/` | `a01_af_on` | `01_af_on/` |
-| [t02](noc/tests/t02_live_k.py) | steps `K_x` live in contact: 10→12→15→20→15→10, then 200 unchanged calls | `t02_live_k/` | `a02_live_k` | `02_live_k/` |
-| [t03](noc/tests/t03_k_ramp.py) | ramps `K_x` 10→20→10 at 10 N/m/s in contact | `t03_k_ramp/` | `a03_k_ramp` | `03_k_ramp/` |
-| [t04](noc/tests/t04_ft_check.py) | free hover, steady contact, free hover with the F/T sensor recording | `t04_ft_check/` | `a04_ft_check` | `04_ft_check/` |
+| [t01](noc/tests/t01_af_on.py) | 6a contact scenario, WO and AF active | `simulation.sh` | `a01_af_on` | `01_af_on.md` |
+| [t02](noc/tests/t02_live_k.py) | AF `K_x` steps in contact | `simulation.sh` | `a02_live_k` | `02_live_k.md` |
+| [t03](noc/tests/t03_k_ramp.py) | AF `K_x` ramps at 10 N/m/s | `simulation.sh` | `a03_k_ramp` | `03_k_ramp.md` |
+| [t04](noc/tests/t04_ft_check.py) | F/T sensor vs WO vs uavpos `fx` | `sim_noc.sh` | `a04_ft_check` | `04_ft_check.md` |
+| [t05a](noc/tests/t05a_gain_probe.py) | uavpos `set_servo_gain` in flight, latency | `simulation.sh` | `a05a_gain_probe` | `05a_gain_probe.md` |
+| [t05b](noc/tests/t05b_ref_shaping_probe.py) | reference shaping, `K_y` steps in hover | `simulation.sh` | `a05b_ref_shaping` | `05b_ref_shaping.md` |
+| [t05](noc/tests/t05_impedance_baseline.py) | static impedance (`K = K̄`) in wall contact | `sim_noc.sh` | `a05_impedance_baseline` | `05_impedance_baseline.md` |
+| [t06](noc/tests/t06_k_sweep.py) | static `K_x` sweep 4–12 N/m by reference shaping | `sim_noc.sh` | `a06_k_sweep` | `06_k_sweep.md` |
+| [07a](noc/opt/run_07a.py) | Formulation A offline (acados, no Gazebo) | – | `python -m noc.opt.run_07a` | `07a_form_a_offline.md` |
 
-Raw logs are gitignored, so analysis needs a local run. On the host:
+Criteria are written in `noc/config/<test>_criteria.json` and committed **before** each flight. They are never
+edited afterwards; changes made before the flight go into the file's `change_log`.
 
-```bash
-cd ~/noc-ws
-.venv/bin/python -m noc.analysis.a04_ft_check          # same pattern for a01_af_on, a02_live_k, a03_k_ramp
-.venv/bin/python -m noc.analysis.a04b_ft_supplement logs/noc/t04_ft_check noc/results/04_ft_check/supplement.json
-.venv/bin/python -m noc.analysis.a04c_impulse_origin   # writes noc/results/04b_impulse_origin/
-```
+## Key results
 
-`src/06a-physical-interaction/` is never edited. Flight experiments load it through
-[`setup_06a.py`](noc/common/setup_06a.py), which adds the missing `rotor_measure` connection.
-
-## Key results so far
-
-**Type tags.** *measured (F/T)*: Gazebo force/torque sensor, independent of the control chain. *measured (log)*:
-logged or read-back value. *estimate*: force from the control chain (`uavpos fx` or WO `efx`). *computed*: derived
-offline from a model or logs. *gate*: result on criteria committed before the flight.
+Type tags: *measured (F/T)* = Gazebo force/torque sensor; *measured (log)* = logged or read-back value;
+*estimate* = force from the control chain (uavpos `fx` or WO `efx`); *computed* = derived offline; *gate* = result
+against pre-registered criteria.
 
 | Result | Value | Type | Report |
 |---|---|---|---|
-| Gate A, live `K_x` steps (t02) | **FAILED**: 4 of 5 steps set the jump flag; other criteria passed | gate | [`02_live_k.md`](noc/results/02_live_k.md) |
-| `K_x` applied live | 205/205 calls read back; 6100/6100 cycles on target | measured (log) | [`02_live_k.md`](noc/results/02_live_k.md) |
-| Force-command jump per `K_x` step | 0.064–0.143 N | measured (log) | [`02_live_k.md`](noc/results/02_live_k.md) |
-| Gate A2, `K_x` ramps (t03) | **PASSED** | gate | [`03_k_ramp.md`](noc/results/03_k_ramp.md) |
-| Force-command step per ramp call, 10 N/m/s | median 0.0053 N, max 0.034 N | measured (log) | [`03_k_ramp.md`](noc/results/03_k_ramp.md) |
-| Gate B1, F/T sensor (t04) | **PASSED** (C1–C6) | gate | [`04_ft_check.md`](noc/results/04_ft_check.md) |
-| Steady contact force, `K_x` = 10 | 0.616 N (95 % CI 0.540–0.697) | measured (F/T) | [`04_ft_check.md`](noc/results/04_ft_check.md) |
-| Series-model force, same point | 0.613 N | computed | [`04_ft_check.md`](noc/results/04_ft_check.md) |
-| WO `efx` / `-uavpos fx`, same contact | −0.650 N / −0.608 N | estimate | [`04_ft_check.md`](noc/results/04_ft_check.md) |
-| Series model vs `fx`, `K_x` = 10–20 | error −6.5 % to −0.4 % | computed vs estimate | [`README_summary.md`](noc/results/README_summary.md) |
-| 04b: physics engine | DART; does not read `<ode><kp>/<kd>/<min_depth>` | source code and installed binary | [`04b_impulse_origin.md`](noc/results/04b_impulse_origin.md) |
-| 04b: steady-contact pulses | about 29 Hz, mostly 1–2 physics steps, median force ≈ 0 | measured (F/T) | [`04b_impulse_origin.md`](noc/results/04b_impulse_origin.md) |
-| 04b: first impact | about 350 N | measured (F/T) | [`04b_impulse_origin.md`](noc/results/04b_impulse_origin.md) |
-| 04b: tip separation from the wall | up to 2.3 mm | measured (log) | [`04b_impulse_origin.md`](noc/results/04b_impulse_origin.md) |
-| Force upper bound, `d0` = 0.184 m, `Kpxy` = 5 | 0.92 N | computed | [`README_summary.md`](noc/results/README_summary.md) |
-| `set_af_parameters` p95 | 6.01 ms (t02), 8.18 ms (t03) | measured (log) | [`README_summary.md`](noc/results/README_summary.md) |
-| 05a: uavpos `set_servo_gain` + `get_servo_parameters` p95, hover, from the host | 7.27 ms (write p95 5.39, read p95 4.33); Gate 1a passed | measured | [`05a_gain_probe.md`](noc/results/05a_gain_probe.md) |
-| 05a: new Kpxy active in the running servo | fitted Kpxy 5 / 6 / 5, residual ≈ 3e-7 N | measured (log) | [`05a_gain_probe.md`](noc/results/05a_gain_probe.md) |
-| Real-time factor | 0.68 over the t04 flight, 0.645 in contact | measured (log) | [`README_summary.md`](noc/results/README_summary.md) |
+| t05 static impedance, steady contact force | **0.911 N** vs 0.920 N predicted (−1.0 %); C1–C3 **PASS** | measured (F/T), gate | [`05_impedance_baseline.md`](noc/results/05_impedance_baseline.md) |
+| t06 force at K_x = 4, 6, 8, 10, 12 N/m | 0.780, 1.079, 1.368, 1.663, 1.971 N; within 10 % of `K_x·d0_meas` at **5/5** levels (C2 PASS) | measured (F/T), gate | [`06_k_sweep.md`](noc/results/06_k_sweep.md) |
+| t06 C3 rotor margin | **FAIL**: 93.4 Hz > 90 Hz in the free goto at `K = K̄`, 30 s before the sweep; ≤ 89.5 Hz during the sweep (independent of K) | measured (log), gate | [`06_diagnosis.md`](noc/results/06_diagnosis.md) |
+| Pitch in contact | 3.3° (K_x = 4) → 8.2° (K_x = 12); explains why `d0` falls with K (tip does not penetrate) | measured (log) | [`06_diagnosis.md`](noc/results/06_diagnosis.md) |
+| WO vs F/T in contact | WO reads 0.22–0.36 N more; zero was taken while moving → fixed by `WoZeroGate` (not yet flown) | estimate | [`06_diagnosis.md`](noc/results/06_diagnosis.md) |
+| t05b reference shaping in hover | **FAIL**: ω_n ratio 0.68 / 0.66; the factor equals RTF 0.69 (plant on sim clock, controller on wall clock). Force law on the command side correct (slope 0.99, R² ≥ 0.996) | computed, gate | [`05b_diagnosis.md`](noc/results/05b_diagnosis.md) |
+| t05a uavpos gain change in flight | write + read p95 7.27 ms; Gate 1a **PASS** | measured (log) | [`05a_gain_probe.md`](noc/results/05a_gain_probe.md) |
+| t04 F/T check (AF, K_x = 10) | 0.616 N vs 0.613 N series model; Gate B1 **PASS** | measured (F/T) | [`04_ft_check.md`](noc/results/04_ft_check.md) |
+| Contact physics | DART, rigid contact; raw F/T is ~29 Hz pulses; first impact ≈ 350 N | measured (F/T) | [`04b_impulse_origin.md`](noc/results/04b_impulse_origin.md) |
+| t02 / t03 live AF K changes | steps: force jump 0.064–0.143 N (Gate A FAIL); ramps 10 N/m/s: median 0.005 N/call (Gate A2 PASS) | measured (log) | [`02_live_k.md`](noc/results/02_live_k.md), [`03_k_ramp.md`](noc/results/03_k_ramp.md) |
+| Formulation A offline | acados = condensed QP to 7e-15; preview RMSE 0.158 vs 0.285 N; HPIPM 0.33 ms, qpOASES 0.15 ms per solve | computed | [`07a_form_a_offline.md`](noc/results/07a_form_a_offline.md) |
 
-## Measurement rule
+## Measurement rules
 
-**Contact force is the F/T normal force (world-x component minus free-flight bias), aligned on simulation time
-and filtered with a 0.5 s moving average. Raw F/T is for diagnosis only.**
+- **Contact force:** F/T normal force (world x minus the free-flight bias), aligned to simulation time, 0.5 s moving average. Raw F/T is for diagnosis only. The F/T sensor is used for validation, never in the controller.
+- **Estimates:** the WO `external_wrench` and uavpos `fx` are estimates, not measurements. With `af = 0`, phynt does not write `phynt.log`, so the WO is recorded from its port.
+- **RTF:** Gazebo runs at RTF 0.6–0.8, while controllers run on the wall clock. Static forces are unaffected. Dynamic results (ω_n, ζ, settling) scale with RTF, so every flight records RTF at start and end.
+- **Rotor criterion:** new criteria files define the rotor-speed criterion per phase, free flight and contact separately ([`criteria_rules.py`](noc/common/criteria_rules.py)).
 
-DART does not read `<ode><kp>/<kd>/<min_depth>`, so the contact is rigid and the instantaneous F/T signal is
-impulsive ([04b](noc/results/04b_impulse_origin.md)). The filtered mean agrees with the series model: 0.616 N
-measured, 0.613 N computed, in t04.
+## Known issues and open points
 
-This rests on one flight at one operating point (`K_x` = 10, `d0` = 0.184 m), resolved to about ±13 %. The
-0.616 N uses a post-hoc 0.1 s time-alignment envelope. The 2 s envelope pre-registered for Gate B1 places F/T
-about 0.5 s early at RTF 0.64 and gives 0.574 N ([`04_ft_check.md`](noc/results/04_ft_check.md) §2, §4).
+- Stage 2 dynamic validation is blocked by RTF < 1. Options: headless Gazebo, or evaluation in sim time.
+- The `WoZeroGate` fix has not been flown yet.
+- Formulation A assumes `ξ` is constant over the horizon; the error is ≤ 3.5 % between neighbouring t06 levels. The tank's initial energy `T0` = 0.2 J is an assumption. Offset-free has not been tested with the real WO.
+- The lateral command bound is `r_xy` = 5 N (uavpos `set_xyradius`), and rotor limits are 16–100 Hz. These are the physical constraints for the QP.
+- Model inconsistencies (mass 2.72 vs 2.73 kg in the SDF, rotor tilt mapping, rigid DART contact) are listed in [`CLAUDE.md`](CLAUDE.md).
 
-## Fixed issues and known issues
+**Decisions for the group before Stage 3 continues:**
 
-**Fixed** (applied in `noc/`, verified on a run):
-
-- **WO and AF inactive:** 6a `setup()` never connected `uavatt.rotor_measure`. Fixed in `setup_06a.py` ([00b](noc/results/00b_diagnosis.md), [01](noc/results/01_af_on.md)).
-- **Recorder blind during motion:** `maneuver.goto` blocked; now uses `ack=True` ([01](noc/results/01_af_on.md)).
-- **Input-port reads failed:** only output ports and attribute services are read ([00b](noc/results/00b_diagnosis.md)).
-- **6a `stop()` overwrote logs:** `LOG_DIR` is redirected. The raw logs behind `00_baseline.md` were lost before this fix.
-- **No contact-force measurement:** F/T sensor on `ee_joint` ([04](noc/results/04_ft_check.md)).
-- **`K_x` steps made the force command jump:** `K_x` now changes by ramp ([03](noc/results/03_k_ramp.md)). Gate A stays failed by its definition.
-- **False preflight failure before the first goto:** those ports are "pending" until then ([03](noc/results/03_k_ramp.md)).
-- **Safety v1 tripped at landing:** the v2 external-wrench check runs only while flying; t02–t04 had no trip.
-- **Wall stiffness unknown:** DART ignores the `kp`/`kd` values, so `params.K_WALL` is not applied ([04b](noc/results/04b_impulse_origin.md) §5).
-
-**Known issues:**
-
-- **Pulse origin not definitively separated.** 04b attributes the pulse shape to DART rigid contact and the mean force to control, but no flight varied the control to test this. The optimization will use the mean force.
-- **The tip leaves the wall** by up to 2.3 mm in steady contact; **first impact is about 350 N** ([04b](noc/results/04b_impulse_origin.md)).
-- **The series model is checked against F/T at one point only** (`K_x` = 10). `K_x` = 12–20 is compared only with `fx`; `Kpxy` was never varied.
-- **The lab requirement |Fx| ≥ 2 N is not met** (0.616 N measured).
-- **`maneuver` runs on the wall clock and RTF is about 0.64,** so commanded speeds are about 1.56 times larger in simulation time (computed).
-- **Settling time is not reliably measured** ([02](noc/results/02_live_k.md) §4, [03](noc/results/03_k_ramp.md) §5).
-- **`B` is fixed** at 14.14 N·s/m when `K_x` changes, so ζ falls from 1.0 to 0.71 at `K_x` = 20 (computed).
-- **WO and `fx` disagree by 0.0–0.1 N,** varying from hold to hold; their lag behind F/T could not be determined.
-- **`K_x` is tested only in 10–20 N/m and ramps only at 10 N/m/s.** Kvxy and `Kpxy` sweeps were not done.
-- **Other:** `phynt.log` missed 7.5 % of records in t01; `fx` noise is higher in t03 than t02 (cause unknown); model inconsistencies are listed in [`CLAUDE.md`](CLAUDE.md).
-
-## Next steps
-
-Open decisions for the optimization problem. None of these is decided.
-
-- **`Kpxy` and the `K_x` series limit.** In the series model `F = d0 / (1/Kpxy + 1/K_x)`, raising `K_x` alone cannot exceed `d0·Kpxy` (0.92 N today, computed). Should `Kpxy` or `d0` also change, and would they be decision variables or fixed parameters? Neither was varied in flight.
-- **Force target range.** Is the target 2 N or a range the current setup can reach? For 2 N (computed): at `Kpxy` = 5, `d0` = 0.60 m for `K_x` = 10 and 0.50 m for `K_x` = 20; at `d0` = 0.184 m, `Kpxy` = 23.8 for `K_x` = 20, and `K_x` = 10 has no solution. See [`README_summary.md`](noc/results/README_summary.md).
-- **Static or dynamic problem.** Choose `K_x` for a steady force from the series model, or optimize a `K_x(t)` trajectory under the ramp constraint? A dynamic problem needs settling behavior, which is not reliably measured yet, and a decision on whether `B` changes with `K_x`.
+- force target and scenario
+- Formulation B scenario (multi-axis / sliding)
+- allowed K range
+- K_v coupling (fixed ζ rule or decision variable)
+- source of the offset-free term
+- why K is chosen instead of `x_d`
+- task split
 
 ## Credits and license
 
