@@ -1,0 +1,42 @@
+{
+ "experiment": "07a_form_a_offline",
+ "note": "Formulation A (linear MPC, horizon), acados, offline. No Gazebo, no flight. Code: noc/opt/form_a.py, condensed_a.py, preview_a.py, xi_assumption.py; run: .venv/bin/python -m noc.opt.run_07a",
+ "seed": 0,
+ "form_a": {
+  "N": 20,
+  "dt": 0.05,
+  "q": 100.0,
+  "R": 0.01,
+  "S": 1.0,
+  "K_ref": 5.0,
+  "K_min": 4.0,
+  "K_max": 100.0,
+  "rate": 2.0,
+  "r_xy": 5.0,
+  "T_min": 0.01,
+  "soft": false,
+  "qp_solver": "PARTIAL_CONDENSING_HPIPM",
+  "nlp_solver": "SQP_RTI",
+  "offset_free": false,
+  "f_source": "wo"
+ },
+ "weights_note": "q [1/N^2], R and S [1/(N/m)^2]; K_ref = Kbar_p = 5 N/m (uavpos gain, fixed). Chosen so that the R pull costs < 0.2 % of the force at K = 10 (steady K* = (q xi F + R K_ref)/(q xi^2 + R)); not tuned on data.",
+ "preview": {
+  "xi_m": 0.18,
+  "F0_N": 1.0,
+  "F1_N": 1.8,
+  "t_step_s": 2.0,
+  "t_end_s": 6.0,
+  "T0_J": 0.2,
+  "K0": "MPC steady state at F0: (q xi F0 + R K_ref) / (q xi^2 + R)",
+  "bias_case_N": -0.1
+ },
+ "solver_check": {
+  "n_random": 20,
+  "tol_u": 1e-6
+ },
+ "timing": {
+  "repeats": 50,
+  "control_period_s": 0.02
+ }
+}
