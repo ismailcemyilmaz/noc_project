@@ -29,8 +29,8 @@ Data flow:
   rotorcraft/rotor_measure ─► uavatt ─► wrench_measure ─► phynt (WO, logged only)
 
 Usage (inside the container):
-  Terminal 1: sh /shared-workspace/noc/experiments/sim_noc.sh     (or 06a simulation.sh), press Play
-  Terminal 2: python3 -i impedance_hexa_fa.py
+  Terminal 1: sh /shared-workspace/sim_noc.sh, press Play
+  Terminal 2: python3 -i /shared-workspace/impedance_hexa_fa.py
               >>> simulation()
 """
 

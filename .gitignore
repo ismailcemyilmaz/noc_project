@@ -1,8 +1,5 @@
-.venv/
 logs/
 __pycache__/
 *.pyc
-.bashrc_ismail-cem-yilmaz
-noc/docs/genom/
-noc/results/06a_baseline/
-build/
+# created by the tk3lab container entrypoint in /shared-workspace
+.bashrc_*
