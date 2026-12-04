@@ -1,13 +1,13 @@
 #!/bin/sh
 
 middleware=pocolibs
-gz_world=/shared-workspace/gazebo/worlds/noc-wall-world.world
+gz_world=gazebo/worlds/noc-wall-world.world
 
 # noc copy of src/06a-physical-interaction/simulation.sh (only the world differs):
 # noc-wall-world uses model://noc-tilthex (EE on link ee, ee_joint force_torque sensor -> /noc/ee_ft).
 # Prepend our custom models path so Gazebo loads /shared-workspace/gazebo/models/noc-tilthex
 # (mrsim-rotor still comes from /opt/openrobots/share/gazebo/models via the existing path)
-export GZ_SIM_RESOURCE_PATH=/shared-workspace/gazebo/models:$GZ_SIM_RESOURCE_PATH
+export GZ_SIM_RESOURCE_PATH=gazebo/models:$GZ_SIM_RESOURCE_PATH
 
 # Genom3 components for full Gazebo simulation
 # Gazebo handles dynamics + contact via mrsim-gazebo plugin
