@@ -58,14 +58,16 @@ BODY_X_CONTACT = X_WALL - L_BAR + 0.15     # same contact target as 06a
 
 # uavpos gains (fixed, as in 06a). Kixy must stay 0, otherwise the integrator
 # winds up against the wall and the closed loop is no longer an impedance.
-UAVPOS_GAIN = {'Kpxy': 5.0, 'Kpz': 25.0, 'Kvxy': 7.0, 'Kvz': 18.0, 'Kixy': 0.0, 'Kiz': 1.0}
+UAVPOS_GAIN = {'Kpxy': 5.0, 'Kpz': 25.0, 'Kvxy': 7.0, 'Kvz': 18.0, 'Kixy': 0.0, 'Kiz': 0.0}
 KBAR_P = np.array([UAVPOS_GAIN['Kpxy'], UAVPOS_GAIN['Kpxy'], UAVPOS_GAIN['Kpz']])
 KBAR_V = np.array([UAVPOS_GAIN['Kvxy'], UAVPOS_GAIN['Kvxy'], UAVPOS_GAIN['Kvz']])
 
 # Desired impedance, per axis (x, y, z). K = KBAR_P, K_V = KBAR_V -> plain uavpos (t05 baseline).
 # Example: K_x = 8 N/m with damping ratio 0.7 -> K_V_x = 2 * 0.7 * sqrt(MASS * 8) = 6.53 N s/m
+damp_ratio = 0.8
 K = np.array([5.0, 5.0, 25.0])      # N/m
-K_V = np.array([7.0, 7.0, 18.0])    # N s/m
+K_V = 2*damp_ratio*np.sqrt(MASS*K)
+print(f"The K_V is : {K_V}")
 
 DT = 0.02                           # control + logging period (50 Hz)
 PUB_NAME = 'noc_ref'
